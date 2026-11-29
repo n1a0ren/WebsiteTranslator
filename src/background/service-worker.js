@@ -143,6 +143,63 @@ function abortTab(tabId) {
 const CACHE_VERSION = 2;
 const CACHE_PREFIX = 'wt:';
 
+// storage.local 的配額是 10MB（沒有申請 unlimitedStorage）。留 2MB 給設定與雜項，
+// 快取最多用到 8MB；超過就淘汰最舊的。
+// 為什麼一定要淘汰：爆掉之後 storage.local.set 會失敗，而我們只是 console.warn，
+// 使用者不會知道，只知道「每次都重翻、每次都在花錢」。
+const CACHE_MAX_BYTES = 8 * 1024 * 1024;
+
+// 每筆存成 { t: 寫入時間, v: 譯文 }：t 給淘汰排序用，v 是內容。
+// v0.7.0 以前存的是純字串，unpackCache 要能讀；淘汰時當成最舊（時間戳 0）。
+function packCache(text) {
+  return JSON.stringify({ t: Date.now(), v: text });
+}
+
+function cacheStamp(raw) {
+  if (typeof raw !== 'string' || !raw.startsWith('{')) return 0;
+  try {
+    const n = JSON.parse(raw).t;
+    return Number.isFinite(n) ? n : 0;
+  } catch (e) {
+    return 0;
+  }
+}
+
+function unpackCache(raw) {
+  if (typeof raw !== 'string') return null;
+  if (!raw.startsWith('{')) return raw;        // 舊格式：值就是譯文
+  try {
+    const o = JSON.parse(raw);
+    return o && typeof o.v === 'string' ? o.v : null;
+  } catch (e) {
+    return null;                               // 壞掉的資料當成沒快取，重新翻一次
+  }
+}
+
+// 超過上限就按「寫入時間」淘汰最舊的 30%，最多跑 3 輪。
+// 不用「最後使用時間」是因為每次命中都更新時間戳＝每次都要寫一次 storage，
+// 比偶爾重翻一段還貴。
+async function evictCacheIfNeeded() {
+  try {
+    for (let round = 0; round < 3; round++) {
+      const used = await chrome.storage.local.getBytesInUse(null);
+      if (used <= CACHE_MAX_BYTES) return;
+      const all = await chrome.storage.local.get(null);
+      const entries = Object.keys(all)
+        .filter((k) => k.startsWith(CACHE_PREFIX))
+        .map((k) => [k, cacheStamp(all[k])]);
+      if (!entries.length) return;
+      entries.sort((a, b) => a[1] - b[1]);     // 最舊的排前面
+      const drop = entries.slice(0, Math.max(1, Math.ceil(entries.length * 0.3)));
+      await chrome.storage.local.remove(drop.map(([k]) => k));
+      console.info(`[WT] 快取超過上限，淘汰 ${drop.length} 筆（共 ${entries.length} 筆）`);
+    }
+  } catch (e) {
+    // 清理失敗不能害翻譯失敗；下次再試
+    console.warn('[WT] 清理快取失敗：', e.message);
+  }
+}
+
 async function sha256Hex(text) {
   const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
   return Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, '0')).join('');
@@ -190,8 +247,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         const misses = [];
         const missAt = [];
         items.forEach((it, i) => {
-          const hit = stored[keys[i]];
-          if (typeof hit === 'string') {
+          const hit = unpackCache(stored[keys[i]]);
+          if (hit != null) {
             result[i] = hit;
           } else {
             misses.push({ id: String(it.id), text: it.text, ...(it.ctx ? { ctx: it.ctx } : {}) });
@@ -208,7 +265,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             // 模型漏項就沿用原文，而且「不寫快取」——下次還有機會翻對
             if (typeof text !== 'string' || !text) return;
             result[missAt[j]] = text;
-            toSave[keys[missAt[j]]] = text;
+            toSave[keys[missAt[j]]] = packCache(text);
           });
 
           if (Object.keys(toSave).length) {
@@ -218,6 +275,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
               // 寫不進去（例如超過配額）也不能害翻譯失敗，只是下次要重翻
               console.warn('[WT] 寫入快取失敗：', e.message);
             }
+            // 寫完才檢查容量；沒超過就只是一個很便宜的 getBytesInUse
+            await evictCacheIfNeeded();
           }
         }
 
@@ -259,13 +318,19 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 
-  // 快取有幾筆（popup 顯示用）
+  // 快取有幾筆、佔多少空間（popup 顯示用）
   if (msg.type === 'WT_CACHE_STATS') {
     (async () => {
       try {
         const all = await chrome.storage.local.get(null);
         const n = Object.keys(all).filter((k) => k.startsWith(CACHE_PREFIX)).length;
-        sendResponse({ ok: true, count: n });
+        let bytes = 0;
+        try {
+          bytes = await chrome.storage.local.getBytesInUse(null);
+        } catch (e) {
+          bytes = 0;   // 有些環境不支援，顯示 0 就好，不要讓 popup 出錯
+        }
+        sendResponse({ ok: true, count: n, bytes, limit: CACHE_MAX_BYTES });
       } catch (e) {
         sendResponse({ ok: false, error: e.message });
       }

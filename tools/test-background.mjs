@@ -30,6 +30,15 @@ function makeStorage(initial = {}) {
     set(obj) { for (const [k, v] of Object.entries(obj)) map.set(k, v); return Promise.resolve(); },
     remove(keys) { for (const k of [].concat(keys)) map.delete(k); return Promise.resolve(); },
     clear() { map.clear(); return Promise.resolve(); },
+    // 真實 API 是算「這個 key 底下的字串佔多少 bytes」，這裡用 JSON 長度近似
+    getBytesInUse(keys) {
+      let n = 0;
+      for (const [k, v] of map) {
+        if (keys !== null && keys !== undefined && ![].concat(keys).includes(k)) continue;
+        n += k.length + JSON.stringify(v).length;
+      }
+      return Promise.resolve(n);
+    },
     _map: map
   };
 }
@@ -265,6 +274,53 @@ const translate = (env, texts) =>
   const before2 = env.sent.length;
   env.onMenuClick({ menuItemId: 'no-such-menu' }, { id: 42 });
   check('未知的選單項目也不會亂送', env.sent.length === before2, String(env.sent.length));
+}
+
+// 13. 舊格式相容：v0.7.0 以前存的是純字串，現在仍要能命中（不能因為升級就全部重翻）
+{
+  const env = boot();
+  await translate(env, ['Old line']);
+  const key = [...env.local._map.keys()].find((k) => k.startsWith('wt:'));
+  check('新寫入的是 JSON（帶時間戳）',
+    typeof env.local._map.get(key) === 'string' && JSON.parse(env.local._map.get(key)).v === '【譯】Old line',
+    String(env.local._map.get(key)));
+
+  env.local._map.set(key, '【譯】Old line');   // 模擬升級前留下的舊資料
+  const before = env.fetches;
+  const res = await translate(env, ['Old line']);
+  check('舊格式的快取仍能命中', env.fetches === before && res.items[0].text === '【譯】Old line',
+    `fetches=${env.fetches} text=${res.items[0].text}`);
+}
+
+// 14. 容量上限：超過就淘汰最舊的，不能讓 storage 滿到寫不進去
+{
+  const env = boot();
+  const lines = ['A line', 'B line', 'C line', 'D line', 'E line', 'F line'];
+  for (const l of lines) await translate(env, [l]);
+  const countKeys = () => [...env.local._map.keys()].filter((k) => k.startsWith('wt:')).length;
+  check('先寫滿 6 筆快取', countKeys() === 6, String(countKeys()));
+
+  // 只讓第一次量測回報「爆表」，模擬真的超過 8MB；之後回真實值，淘汰就會停
+  const real = env.local.getBytesInUse;
+  let once = true;
+  env.local.getBytesInUse = async (keys) => (once ? ((once = false), 9 * 1024 * 1024) : real(keys));
+
+  await translate(env, ['G line']);
+  check('超過上限會淘汰 30%', countKeys() === 4, String(countKeys()));
+
+  const before = env.fetches;
+  const evicted = await translate(env, ['A line']);   // 最舊的應該被踢掉
+  check('最舊的被淘汰（要重翻）', env.fetches === before + 1, `fetches ${before} → ${env.fetches}`);
+  check('淘汰後重翻仍正確', evicted.items[0].text === '【譯】A line', evicted.items[0].text);
+
+  const before2 = env.fetches;
+  await translate(env, ['G line']);                    // 最新的應該還在
+  check('最新的沒有被淘汰', env.fetches === before2, `fetches ${before2} → ${env.fetches}`);
+
+  const stats = await ask(env, { type: 'WT_CACHE_STATS' });
+  check('統計會回報佔用 bytes 與上限',
+    stats.ok && typeof stats.bytes === 'number' && stats.bytes > 0 && stats.limit === 8 * 1024 * 1024,
+    JSON.stringify(stats));
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

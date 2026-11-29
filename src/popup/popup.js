@@ -235,13 +235,23 @@ $('showBall').addEventListener('click', async () => {
 
 // ---------- 快取 ----------
 
+function formatMB(bytes) {
+  const mb = (Number(bytes) || 0) / (1024 * 1024);
+  if (mb < 0.1) return '不到 0.1 MB';
+  return `約 ${mb.toFixed(1)} MB`;
+}
+
 async function loadCacheInfo() {
   try {
     const res = await chrome.runtime.sendMessage({ type: 'WT_CACHE_STATS' });
     if (res && res.ok) {
-      $('cacheInfo').textContent = res.count
-        ? `快取 ${res.count} 段譯文（同樣的內容不會再花錢）`
-        : '快取是空的';
+      if (!res.count) {
+        $('cacheInfo').textContent = '快取是空的';
+      } else {
+        const limit = res.limit ? `，上限 ${formatMB(res.limit)}` : '';
+        $('cacheInfo').textContent =
+          `快取 ${res.count} 段譯文・${formatMB(res.bytes)}${limit}（同樣的內容不會再花錢）`;
+      }
     }
   } catch (e) {
     $('cacheInfo').textContent = '';
