@@ -1,0 +1,7 @@
+# 打包產物（node tools/build.mjs 產生，不進版控）
+dist/
+
+# 系統檔
+Thumbs.db
+desktop.ini
+.DS_Store
