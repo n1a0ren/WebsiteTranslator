@@ -3,7 +3,9 @@
 // 依賴：extract.js（WT.collect / WT.buildBatches）、ui.js（WT.ui），都要在 manifest 裡排在前面。
 if (window.top === window) {
   const WT = window.WT || {};
-  const ui = WT.ui || { progress() {}, done() {}, error() {}, hide() {} };
+  const ui = WT.ui || {
+    progress() {}, done() {}, error() {}, hide() {}, note() {}, setLanguage() {}, init() {}
+  };
 
   // 文字節點 -> { original, text }
   //   original = 翻譯前的完整內容（含前後空白），還原時原封不動放回去
@@ -11,7 +13,19 @@ if (window.top === window) {
   const translated = new Map();
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-  let settings = { autoTranslate: false, targetLang: '繁體中文' };
+  // 批次大小與併發數可以在 popup 的「進階」調整；這裡的值只是「還沒讀到設定時」的預設。
+  // 範圍要跟 popup 的 input min/max 一致，否則使用者把值改成 999 會把 API 打爆。
+  const DEFAULT_BATCH_ITEMS = 20;
+  const DEFAULT_BATCH_CHARS = 1800;
+  const DEFAULT_CONCURRENCY = 3;
+
+  let settings = {
+    autoTranslate: false,
+    targetLang: '繁體中文',
+    batchItems: DEFAULT_BATCH_ITEMS,
+    batchChars: DEFAULT_BATCH_CHARS,
+    concurrency: DEFAULT_CONCURRENCY
+  };
   let running = false;
   let pending = false;      // 翻譯到一半又被要求翻一次，先排隊
   let aborted = false;      // 使用者按了「還原」：剩下的批次全部不要了
@@ -45,10 +59,9 @@ if (window.top === window) {
     });
   }
 
-  // ── 併發與重試的參數 ──────────────────────────────
-  // 同時 3 個請求在飛：比一次一個快約 3 倍，又不至於被 API 限流。
+  // ── 重試參數 ────────────────────────────────────
   // 失敗最多再試 2 次（共 3 次），間隔倍增：0.8s → 1.6s。
-  const CONCURRENCY = 3;
+  // 併發數（同時幾個請求在飛）改成從設定讀，見 settings.concurrency。
   const MAX_RETRY = 2;
 
   // 進度（popup 可以透過 WT_STATUS 查詢目前跑到哪）
@@ -104,7 +117,11 @@ if (window.top === window) {
   // 誰先回來誰先填，所以畫面是邊翻邊顯示，不用等整頁翻完。
   // 一批失敗不會拖垮其他批；按停止／還原就把剩下的全部作廢。
   async function runBatches(items) {
-    const batches = WT.buildBatches(items);
+    // 批次大小從設定來：段數少 → 請求多但不容易漏項；段數多 → 省錢但模型容易漏。
+    const batches = WT.buildBatches(items, {
+      maxItems: settings.batchItems || DEFAULT_BATCH_ITEMS,
+      maxChars: settings.batchChars || DEFAULT_BATCH_CHARS
+    });
     progress = { done: 0, total: batches.length };
     ui.progress(0, batches.length);
 
@@ -145,7 +162,7 @@ if (window.top === window) {
       }
     }
 
-    const workers = Math.min(CONCURRENCY, batches.length);
+    const workers = Math.min(settings.concurrency || DEFAULT_CONCURRENCY, batches.length);
     await Promise.all(Array.from({ length: workers }, () => worker()));
 
     return { ok, cached, failed, firstError, cancelled: aborted };
@@ -250,6 +267,24 @@ if (window.top === window) {
     return { ok: true, wasRunning, count: translated.size };
   }
 
+  // 面板上換語言：存進設定，所有分頁一起生效（storage.onChanged 會通知大家）。
+  // 已經翻好的段落不會自動重翻——那等於沒問過你就再花一次錢，
+  // 所以只提示「要重翻請先還原，再按翻譯」。
+  function changeLanguage(lang) {
+    if (!lang || lang === settings.targetLang) return { ok: true, changed: false };
+    settings.targetLang = lang;
+    chrome.storage.sync.set({ targetLang: lang });
+    ui.setLanguage(lang);
+
+    if (translatedNodes().size) {
+      ui.note(`目標語言改為「${lang}」\n按「還原」再按「翻譯」才會用新語言重翻`);
+    } else {
+      ui.note(`目標語言：${lang}\n按「翻譯」開始`);
+    }
+    return { ok: true, changed: true };
+  }
+
+
   // 自動模式：等頁面真的畫出東西再翻（有些網站是載入後才用 JS 生內容）
   async function autoTranslate() {
     if (!settings.autoTranslate) return;
@@ -292,11 +327,41 @@ if (window.top === window) {
     }
   });
 
-  // popup 切換開關、改目標語言時，這裡不用重新載入頁面也能知道
+  // 設定值的範圍要跟 popup 的 input 一致：使用者亂填、或舊版沒這個欄位，都不會出大事
+  function clampInt(value, min, max, fallback) {
+    const n = Math.round(Number(value));
+    if (!Number.isFinite(n)) return fallback;
+    return Math.min(max, Math.max(min, n));
+  }
+
+  function applySettings(s) {
+    settings = {
+      autoTranslate: !!s.autoTranslate,
+      targetLang: s.targetLang || '繁體中文',
+      batchItems: clampInt(s.batchItems, 5, 50, DEFAULT_BATCH_ITEMS),
+      batchChars: clampInt(s.batchChars, 300, 4000, DEFAULT_BATCH_CHARS),
+      concurrency: clampInt(s.concurrency, 1, 5, DEFAULT_CONCURRENCY)
+    };
+    ui.setLanguage(settings.targetLang);
+  }
+
+  // popup 或面板改了設定時，這裡不用重新載入頁面也能知道
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== 'sync') return;
     if (changes.autoTranslate) settings.autoTranslate = !!changes.autoTranslate.newValue;
-    if (changes.targetLang) settings.targetLang = changes.targetLang.newValue || '繁體中文';
+    if (changes.targetLang) {
+      settings.targetLang = changes.targetLang.newValue || '繁體中文';
+      ui.setLanguage(settings.targetLang);
+    }
+    if (changes.batchItems) {
+      settings.batchItems = clampInt(changes.batchItems.newValue, 5, 50, DEFAULT_BATCH_ITEMS);
+    }
+    if (changes.batchChars) {
+      settings.batchChars = clampInt(changes.batchChars.newValue, 300, 4000, DEFAULT_BATCH_CHARS);
+    }
+    if (changes.concurrency) {
+      settings.concurrency = clampInt(changes.concurrency.newValue, 1, 5, DEFAULT_CONCURRENCY);
+    }
   });
 
   // 單頁應用程式（YouTube、X、GitHub…）換頁時不會重新載入頁面，
@@ -308,13 +373,35 @@ if (window.top === window) {
     if (settings.autoTranslate) autoTranslate();
   }, 1000);
 
+  // 面板上的按鈕接回這裡的函式：面板只負責顯示與收指令，翻譯流程還是在這支檔案裡
+  ui.init({
+    translate: () => {
+      translatePage()
+        .then((r) => {
+          if (!r.ok) ui.error(r.error || '翻譯失敗');
+          else if (r.cancelled) ui.done(r.note || '已停止（已翻好的保留）');
+          else if (r.count === 0) ui.note(r.note || '沒有找到可翻譯的文字');
+        })
+        .catch((e) => ui.error(e.message));
+    },
+    stop: () => stopPage(),
+    restore: () => {
+      const r = restorePage();
+      if (!r.count) ui.note('這一頁沒有翻譯過的內容');
+    },
+    onLanguage: (lang) => changeLanguage(lang)
+  });
+
   // 頁面載入時讀一次設定：開著就自己翻，不用開 popup
   // 注意回呼參數不要也叫 autoTranslate，會把上面的函式名稱蓋掉（這裡踩過一次）
-  chrome.storage.sync.get({ autoTranslate: false, targetLang: '繁體中文' }, (s) => {
-    settings = {
-      autoTranslate: !!s.autoTranslate,
-      targetLang: s.targetLang || '繁體中文'
-    };
+  chrome.storage.sync.get({
+    autoTranslate: false,
+    targetLang: '繁體中文',
+    batchItems: DEFAULT_BATCH_ITEMS,
+    batchChars: DEFAULT_BATCH_CHARS,
+    concurrency: DEFAULT_CONCURRENCY
+  }, (s) => {
+    applySettings(s);
     if (settings.autoTranslate) autoTranslate();
   });
 }

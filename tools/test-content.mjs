@@ -18,11 +18,12 @@ function check(name, ok, extra = '') {
 
 const noop = () => {};
 
-function boot({ autoTranslate = false, targetLang = '繁體中文', body } = {}) {
+function boot({ autoTranslate = false, targetLang = '繁體中文', body, overrides = {} } = {}) {
   const env = {
     calls: [], onMessage: null, onChanged: null,
     failCalls: new Set(), slowCalls: new Set(),
-    failMessage: '模擬失敗', aborts: 0
+    failMessage: '模擬失敗', aborts: 0,
+    notes: [], syncWrites: [], handlers: null, uiLang: null
   };
   const doc = makeDocument(body);
 
@@ -58,7 +59,9 @@ function boot({ autoTranslate = false, targetLang = '繁體中文', body } = {})
     },
     storage: {
       sync: {
-        get(defaults, cb) { cb({ ...defaults, autoTranslate }); }
+        // 模擬 main.js 傳進來的預設值 + 使用者存過的設定
+        get(defaults, cb) { cb({ ...defaults, autoTranslate, ...overrides }); },
+        set(obj, cb) { env.syncWrites.push(obj); if (cb) cb(); }
       },
       onChanged: { addListener(fn) { env.onChanged = fn; } }
     }
@@ -73,7 +76,15 @@ function boot({ autoTranslate = false, targetLang = '繁體中文', body } = {})
     setTimeout: (fn, ms) => setTimeout(fn, Math.max(1, Math.round(ms / 100))),
     setInterval: (fn, ms) => setInterval(fn, Math.max(1, Math.round(ms / 100))),
     location: { href: 'https://example.com/' },
-    WT: { ui: { progress: noop, done: noop, error: noop, hide: noop } }
+    // 假的面板：記錄它被叫了什麼，UI 本身不在這裡測（那要真的瀏覽器才看得出好不好看）
+    WT: {
+      ui: {
+        progress: noop, done: noop, error: noop, hide: noop,
+        note: (t) => env.notes.push(t),
+        setLanguage: (l) => { env.uiLang = l; },
+        init: (h) => { env.handlers = h; }
+      }
+    }
   };
   sandbox.window = sandbox;
   sandbox.top = sandbox;
@@ -298,6 +309,52 @@ const page = (...children) => E('body', children);
   env.allCached = true;
   const res = await ask(env, { type: 'WT_TRANSLATE_PAGE' });
   check('回報快取段數', res.ok === true && res.cached === 2 && res.count === 2, JSON.stringify(res));
+}
+
+// 16. 進階設定：併發設成 1 時，一次只能有一批在飛
+{
+  const body = page(E('div', Array.from({ length: 45 }, (_, i) => E('p', [T('Concurrency line ' + i)]))));
+  const { env } = boot({ body, overrides: { concurrency: 1 } });
+  env.slowCalls = new Set([1, 2, 3]);
+  const p = ask(env, { type: 'WT_TRANSLATE_PAGE' });
+
+  await wait(5);
+  check('併發設成 1 時一次只送一批', env.calls.length === 1, 'calls=' + env.calls.length);
+
+  const res = await p;
+  check('併發 1 仍翻完整頁', res.ok === true && res.count === 45, JSON.stringify(res));
+}
+
+// 17. 進階設定：每批段數設成 5，分批就要真的變小
+{
+  const body = page(E('div', Array.from({ length: 25 }, (_, i) => E('p', [T('Batch size line ' + i)]))));
+  const { env } = boot({ body, overrides: { batchItems: 5 } });
+
+  const res = await ask(env, { type: 'WT_TRANSLATE_PAGE' });
+  check('每批 5 段時分成 5 批',
+    env.calls.length === 5 && env.calls[0].items.length === 5 && res.count === 25,
+    'calls=' + env.calls.length + ' first=' + (env.calls[0] || {}).items?.length);
+}
+
+// 18. 頁面面板：換語言會存回設定，且不會偷偷重翻（要錢）
+{
+  const body = page(E('p', [T('Hello world here.')]));
+  const { env } = boot({ body });
+  await ask(env, { type: 'WT_TRANSLATE_PAGE' });
+
+  check('面板初始化時接到處理函式',
+    !!env.handlers && typeof env.handlers.translate === 'function');
+  check('啟動時把語言同步給面板', env.uiLang === '繁體中文', String(env.uiLang));
+
+  env.handlers.onLanguage('日本語');
+  check('面板換語言會存進設定',
+    env.syncWrites.some((w) => w.targetLang === '日本語'), JSON.stringify(env.syncWrites));
+  check('已翻譯時只提示、不自動重翻',
+    env.notes.some((n) => n.includes('還原')) && env.calls.length === 1,
+    JSON.stringify(env.notes) + ' calls=' + env.calls.length);
+
+  env.handlers.restore();
+  check('面板的還原可用', !body.textContent.includes('【譯】'), body.textContent);
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

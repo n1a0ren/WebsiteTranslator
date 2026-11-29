@@ -3,8 +3,29 @@ const $ = (id) => document.getElementById(id);
 const DEFAULTS = {
   baseURL: 'https://api.deepseek.com/v1',
   model: 'deepseek-chat',
-  targetLang: '繁體中文'
+  targetLang: '繁體中文',
+  batchItems: 20,
+  batchChars: 1800,
+  concurrency: 3
 };
+
+// 跟 content script 的 clampInt 用同一組範圍。兩邊不一致的話，
+// popup 顯示 999 段、背景實際上只送 20 段，會很難查。
+const RANGES = {
+  batchItems: [5, 50],
+  batchChars: [300, 4000],
+  concurrency: [1, 5]
+};
+
+// 使用者可能亂填（0、負數、9999）；這裡直接夾回範圍並改寫輸入框，
+// 讓他看到的數字就是實際會用的數字
+function clampNumber(id, fallback) {
+  const [min, max] = RANGES[id];
+  const n = Math.round(Number($(id).value));
+  const v = Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
+  $(id).value = v;
+  return v;
+}
 
 function setStatus(text) {
   $('status').textContent = text;
@@ -17,6 +38,9 @@ async function load() {
   $('baseURL').value = s.baseURL;
   $('model').value = s.model;
   $('targetLang').value = s.targetLang;
+  $('batchItems').value = s.batchItems;
+  $('batchChars').value = s.batchChars;
+  $('concurrency').value = s.concurrency;
   $('apiKey').value = apiKey;
 }
 
@@ -25,7 +49,10 @@ $('save').addEventListener('click', async () => {
   await chrome.storage.sync.set({
     baseURL: $('baseURL').value.trim(),
     model: $('model').value.trim(),
-    targetLang: $('targetLang').value
+    targetLang: $('targetLang').value,
+    batchItems: clampNumber('batchItems', DEFAULTS.batchItems),
+    batchChars: clampNumber('batchChars', DEFAULTS.batchChars),
+    concurrency: clampNumber('concurrency', DEFAULTS.concurrency)
   });
   await chrome.storage.local.set({ apiKey: $('apiKey').value.trim() });
   setStatus('已儲存');
@@ -167,7 +194,7 @@ $('autoTranslate').addEventListener('change', async () => {
   // 剛打開時，目前這一頁也順便翻一下，才不會看起來像沒反應
   setStatus('已開啟自動翻譯');
   startStatusPolling();
-  const WARN = '（注意：之後每開一頁都會呼叫 API，等 M4 快取做好才會省）';
+  const WARN = '（注意：之後每開一頁都會呼叫 API；翻過的段落有快取，不會重複花錢）';
   try {
     const res = await sendToPage({ type: 'WT_TRANSLATE_PAGE' });
     if (res.ok && res.count) setStatus('已開啟自動翻譯，並翻譯了這一頁' + WARN);
