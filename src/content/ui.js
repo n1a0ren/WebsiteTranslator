@@ -1,4 +1,4 @@
-// 頁面內的浮動面板（Shadow DOM）：不開 popup 也能翻譯、停止、還原、換語言。
+// 頁面右下角的浮動小球（Shadow DOM）：不開 popup 也能翻譯、停止、還原、換語言。
 //
 // 為什麼要用 Shadow DOM：頁面的 CSS 選不到 shadow 樹裡的東西，我們的面板也不會
 // 把頁面樣式搞壞——這是「在別人的網站上放 UI」最乾淨的做法。
@@ -7,16 +7,175 @@ window.WT = window.WT || {};
 (function (WT) {
   const LANGS = ['繁體中文', '简体中文', 'English', '日本語', '한국어'];
 
+  // 介面文字跟著「目標語言」走：你要日文，按鈕和訊息就是日文。
+  // 這五種語言就是 popup 下拉選單裡的全部選項，對不到就用繁中。
+  const CODES = {
+    '繁體中文': 'zhHant',
+    '简体中文': 'zhHans',
+    'English': 'en',
+    '日本語': 'ja',
+    '한국어': 'ko'
+  };
+
+  const STRINGS = {
+    zhHant: {
+      brand: 'AI 翻譯',
+      idle: '按「翻譯」開始',
+      preparing: '準備翻譯…',
+      progress: '翻譯中 {done}/{total}（{pct}%）',
+      btnTranslate: '翻譯',
+      btnStop: '停止',
+      btnRestore: '還原',
+      hideBall: '隱藏小球',
+      collapse: '收合',
+      pickLang: '目標語言',
+      done: '已翻譯 {n} 段',
+      doneCached: '，{c} 段來自快取',
+      doneFailed: '，{f} 段失敗',
+      stopped: '已停止（已翻好的保留）',
+      already: '這一頁已經翻譯過了',
+      queued: '正在翻譯中，請稍候',
+      noText: '沒有找到可翻譯的文字',
+      emptyPage: '這一頁還沒有內容，稍後再試',
+      failed: '翻譯失敗',
+      nothingToRestore: '這一頁沒有翻譯過的內容',
+      langChanged: '目標語言改為「{lang}」\n按「還原」再按「翻譯」才會用新語言重翻',
+      langSet: '目標語言：{lang}\n按「翻譯」開始',
+      chipIdle: '譯'
+    },
+    zhHans: {
+      brand: 'AI 翻译',
+      idle: '按「翻译」开始',
+      preparing: '准备翻译…',
+      progress: '翻译中 {done}/{total}（{pct}%）',
+      btnTranslate: '翻译',
+      btnStop: '停止',
+      btnRestore: '还原',
+      hideBall: '隐藏小球',
+      collapse: '收起',
+      pickLang: '目标语言',
+      done: '已翻译 {n} 段',
+      doneCached: '，{c} 段来自缓存',
+      doneFailed: '，{f} 段失败',
+      stopped: '已停止（已翻好的保留）',
+      already: '这一页已经翻译过了',
+      queued: '正在翻译中，请稍候',
+      noText: '没有找到可翻译的文字',
+      emptyPage: '这一页还没有内容，请稍后再试',
+      failed: '翻译失败',
+      nothingToRestore: '这一页没有翻译过的内容',
+      langChanged: '目标语言改为「{lang}」\n按「还原」再按「翻译」才会用新语言重翻',
+      langSet: '目标语言：{lang}\n按「翻译」开始',
+      chipIdle: '译'
+    },
+    en: {
+      brand: 'AI Translate',
+      idle: 'Press "Translate" to start',
+      preparing: 'Preparing…',
+      progress: 'Translating {done}/{total} ({pct}%)',
+      btnTranslate: 'Translate',
+      btnStop: 'Stop',
+      btnRestore: 'Restore',
+      hideBall: 'Hide ball',
+      collapse: 'Collapse',
+      pickLang: 'Target language',
+      done: 'Translated {n} segments',
+      doneCached: ', {c} from cache',
+      doneFailed: ', {f} failed',
+      stopped: 'Stopped (translated parts kept)',
+      already: 'This page is already translated',
+      queued: 'A translation is already running, please wait',
+      noText: 'No text found to translate',
+      emptyPage: 'This page has no content yet, try again later',
+      failed: 'Translation failed',
+      nothingToRestore: 'Nothing to restore on this page',
+      langChanged: 'Target language changed to "{lang}"\nPress Restore, then Translate, to redo it',
+      langSet: 'Target language: {lang}\nPress Translate to start',
+      chipIdle: 'A'
+    },
+    ja: {
+      brand: 'AI 翻訳',
+      idle: '「翻訳」を押して開始',
+      preparing: '準備中…',
+      progress: '翻訳中 {done}/{total}（{pct}%）',
+      btnTranslate: '翻訳',
+      btnStop: '停止',
+      btnRestore: '元に戻す',
+      hideBall: 'ボールを隠す',
+      collapse: '折りたたむ',
+      pickLang: '翻訳先の言語',
+      done: '{n} 件を翻訳しました',
+      doneCached: '、{c} 件はキャッシュ',
+      doneFailed: '、{f} 件失敗',
+      stopped: '停止しました（翻訳済みは保持）',
+      already: 'このページは翻訳済みです',
+      queued: '翻訳中です。しばらくお待ちください',
+      noText: '翻訳できるテキストが見つかりません',
+      emptyPage: 'このページはまだ内容がありません',
+      failed: '翻訳に失敗しました',
+      nothingToRestore: 'このページに戻せる翻訳はありません',
+      langChanged: '翻訳先を「{lang}」に変更しました\n「元に戻す」→「翻訳」でやり直せます',
+      langSet: '翻訳先：{lang}\n「翻訳」を押して開始',
+      chipIdle: 'あ'
+    },
+    ko: {
+      brand: 'AI 번역',
+      idle: '"번역"을 눌러 시작하세요',
+      preparing: '준비 중…',
+      progress: '번역 중 {done}/{total} ({pct}%)',
+      btnTranslate: '번역',
+      btnStop: '중지',
+      btnRestore: '복원',
+      hideBall: '공 숨기기',
+      collapse: '접기',
+      pickLang: '대상 언어',
+      done: '{n}개 문단 번역 완료',
+      doneCached: ', {c}개는 캐시에서',
+      doneFailed: ', {f}개 실패',
+      stopped: '중지됨 (번역된 부분 유지)',
+      already: '이 페이지는 이미 번역되었습니다',
+      queued: '이미 번역 중입니다. 잠시 기다려 주세요',
+      noText: '번역할 텍스트를 찾지 못했습니다',
+      emptyPage: '이 페이지에는 아직 내용이 없습니다',
+      failed: '번역 실패',
+      nothingToRestore: '되돌릴 번역이 없습니다',
+      langChanged: '대상 언어를 "{lang}"(으)로 변경했습니다\n"복원" 후 "번역"을 눌러 다시 번역하세요',
+      langSet: '대상 언어: {lang}\n"번역"을 눌러 시작',
+      chipIdle: '가'
+    }
+  };
+
+  let langKey = 'zhHant';
+
+  // WT.t('done', { n: 12 }) → 「已翻譯 12 段」
+  // 沒帶到對應語言（以後加了新語言但還沒翻譯）就退回繁中，而不是顯示英文 key
+  WT.t = function (key, vars) {
+    const dict = STRINGS[langKey] || STRINGS.zhHant;
+    const text = dict[key] ?? STRINGS.zhHant[key] ?? key;
+    return String(text).replace(/\{(\w+)\}/g, (m, k) =>
+      (vars && k in vars ? String(vars[k]) : m));
+  };
+
   const CSS = `
     :host { all: initial; }
     * { box-sizing: border-box; }
-    .panel { width: 244px; background: #fff; color: #222; border-radius: 12px;
+    .chip { position: absolute; left: 0; top: 0; display: flex; align-items: center;
+            justify-content: center; width: 46px; height: 46px; padding: 0 2px;
+            border: 0; border-radius: 23px; background: #2b7de9; color: #fff;
+            font: 600 13px/1 system-ui, sans-serif; box-shadow: 0 4px 16px rgba(0,0,0,.22);
+            cursor: grab; user-select: none; touch-action: none; }
+    .chip:active { cursor: grabbing; }
+    :host(.open) .chip { display: none; }
+    .panel { position: absolute; left: 0; top: 0; display: none; width: 244px;
+             background: #fff; color: #222; border-radius: 12px;
              box-shadow: 0 8px 28px rgba(0,0,0,.18);
              font: 13px/1.45 system-ui, -apple-system, "Segoe UI", "Microsoft JhengHei", sans-serif;
-             display: none; overflow: hidden; }
+             overflow: hidden; }
     :host(.open) .panel { display: block; }
     .head { display: flex; align-items: center; gap: 7px; padding: 9px 11px;
-            background: #f5f6f8; border-bottom: 1px solid #e7e9ec; }
+            background: #f5f6f8; border-bottom: 1px solid #e7e9ec; cursor: grab;
+            user-select: none; touch-action: none; }
+    .head:active { cursor: grabbing; }
     .dot { width: 8px; height: 8px; border-radius: 50%; background: #9aa3ad; flex: none; }
     :host(.running) .dot { background: #2b7de9; }
     :host(.ok) .dot { background: #1a9d5a; }
@@ -36,23 +195,19 @@ window.WT = window.WT || {};
                  border-radius: 7px; cursor: pointer; font: inherit; color: #222; }
     button.act.primary { background: #2b7de9; border-color: #2b7de9; color: #fff; font-weight: 600; }
     button.act:disabled { opacity: .45; cursor: default; }
-    .chip { display: none; align-items: center; justify-content: center;
-            min-width: 46px; height: 46px; padding: 0 11px; border: 0; border-radius: 23px;
-            background: #2b7de9; color: #fff; font: 600 13px/1 system-ui, sans-serif;
-            box-shadow: 0 4px 16px rgba(0,0,0,.22); cursor: pointer; }
-    :host(.open) .chip { display: none; }
-    :host(:not(.open)) .chip { display: flex; }
   `;
 
   const HTML = `
+    <button class="chip" data-act="expand" title="AI 翻譯">譯</button>
     <div class="panel">
-      <div class="head">
+      <div class="head" data-drag="panel">
         <span class="dot"></span>
-        <span class="title">AI 翻譯</span>
+        <span class="title"></span>
         <button class="icon" data-act="collapse" title="收合">▾</button>
+        <button class="icon" data-act="hideBall" title="隱藏小球">✕</button>
       </div>
       <div class="body">
-        <div class="msg">按「翻譯」開始</div>
+        <div class="msg"></div>
         <div class="bar"><i></i></div>
         <select data-act="lang" title="目標語言">
           ${LANGS.map((l) => `<option>${l}</option>`).join('')}
@@ -64,18 +219,94 @@ window.WT = window.WT || {};
         </div>
       </div>
     </div>
-    <button class="chip" data-act="expand" title="AI 翻譯">譯</button>
   `;
+
+  const CHIP_W = 46;
+  const CHIP_H = 46;
 
   let host = null;
   let el = {};
   let handlers = {};
+  let open = false;
+  let hidden = false;
+  let pos = { left: null, top: null };   // null = 預設停在右下角
   let collapseTimer = 0;
-  let userCollapsed = false;   // 使用者自己收起來的，就不要每一批都幫他打開
-  let lang = '繁體中文';
+  let userCollapsed = false;             // 使用者自己收起來的，就不要每一批都幫他打開
+  let dragging = null;
 
-  // 面板是「需要才建」：沒翻譯過的頁面不會憑空多一個東西擋在角落
+  // ── 位置 ──────────────────────────────────────────
+
+  function viewport() {
+    return {
+      w: window.innerWidth || 1024,
+      h: window.innerHeight || 768
+    };
+  }
+
+  function clamp(v, min, max) {
+    return Math.min(Math.max(min, v), Math.max(min, max));
+  }
+
+  // 小球的位置：只保證「整顆小球在畫面內」，被拖到一半跑出螢幕才不會找不回來
+  function chipPos() {
+    const { w, h } = viewport();
+    const left = pos.left == null ? w - CHIP_W - 16 : pos.left;
+    const top = pos.top == null ? h - CHIP_H - 16 : pos.top;
+    return {
+      left: Math.round(clamp(left, 8, w - CHIP_W - 8)),
+      top: Math.round(clamp(top, 8, h - CHIP_H - 8))
+    };
+  }
+
+  // 面板比小球大，打開時要另外夾一次，否則貼在右邊的小球一展開就爆出畫面
+  function panelPos() {
+    const { w, h } = viewport();
+    const p = chipPos();
+    const pw = el.panel ? (el.panel.offsetWidth || 244) : 244;
+    const ph = el.panel ? (el.panel.offsetHeight || 210) : 210;
+    return {
+      left: Math.round(clamp(p.left, 8, w - pw - 8)),
+      top: Math.round(clamp(p.top, 8, h - ph - 8))
+    };
+  }
+
+  function applyPos() {
+    if (!host) return;
+    const p = chipPos();
+    el.chip.style.left = `${p.left}px`;
+    el.chip.style.top = `${p.top}px`;
+    if (open) {
+      const q = panelPos();
+      el.panel.style.left = `${q.left}px`;
+      el.panel.style.top = `${q.top}px`;
+    }
+  }
+
+  function savePos() {
+    try {
+      chrome.storage.local.set({ ballPos: { left: pos.left, top: pos.top } });
+    } catch (e) { /* 存不了就只是下次回到預設位置 */ }
+  }
+
+  // ── 建立與銷毀 ────────────────────────────────────
+
+  function renderTexts() {
+    if (!host) return;
+    el.title.textContent = WT.t('brand');
+    el.translate.textContent = WT.t('btnTranslate');
+    el.stop.textContent = WT.t('btnStop');
+    el.restore.textContent = WT.t('btnRestore');
+    el.lang.title = WT.t('pickLang');
+    el.collapse.title = WT.t('collapse');
+    el.hide.title = WT.t('hideBall');
+    el.chip.title = WT.t('brand');
+    el.chip.textContent = WT.t('chipIdle');
+    // 只有還沒講過話時才填預設提示；否則換語言會把剛顯示的狀態洗掉
+    if (!el.msg.textContent.trim()) el.msg.textContent = WT.t('idle');
+  }
+
   function ensure() {
+    if (hidden) return false;
     if (host) {
       // SPA 換頁時 body 可能整個被換掉，面板會跟著消失——重新掛回去
       if (!host.isConnected && document.body) document.body.appendChild(host);
@@ -85,7 +316,8 @@ window.WT = window.WT || {};
 
     host = document.createElement('div');
     host.setAttribute('data-wt-ui', '1');   // extract.js 會跳過這個標記
-    host.style.cssText = 'all: initial; position: fixed; right: 16px; bottom: 16px; z-index: 2147483647;';
+    host.style.cssText =
+      'all: initial; position: fixed; left: 0; top: 0; width: 0; height: 0; z-index: 2147483647;';
 
     const shadow = host.attachShadow({ mode: 'open' });
     shadow.innerHTML = `<style>${CSS}</style>${HTML}`;
@@ -94,27 +326,41 @@ window.WT = window.WT || {};
       msg: shadow.querySelector('.msg'),
       bar: shadow.querySelector('.bar i'),
       chip: shadow.querySelector('.chip'),
+      head: shadow.querySelector('.head'),
+      title: shadow.querySelector('.title'),
+      panel: shadow.querySelector('.panel'),
       translate: shadow.querySelector('[data-act="translate"]'),
       stop: shadow.querySelector('[data-act="stop"]'),
       restore: shadow.querySelector('[data-act="restore"]'),
+      collapse: shadow.querySelector('[data-act="collapse"]'),
+      hide: shadow.querySelector('[data-act="hideBall"]'),
       lang: shadow.querySelector('[data-act="lang"]')
     };
-    el.lang.value = lang;
+
+    el.lang.value = langOption();
 
     shadow.addEventListener('click', (e) => {
       const btn = e.target.closest('[data-act]');
       if (!btn) return;
       const act = btn.dataset.act;
 
-      if (act === 'collapse') { userCollapsed = true; setOpen(false); return; }
       if (act === 'expand') { userCollapsed = false; setOpen(true); return; }
+      if (act === 'collapse') { userCollapsed = true; setOpen(false); return; }
+      if (act === 'hideBall') { hideBall(); return; }
       if (typeof handlers[act] === 'function') handlers[act]();
     });
 
     shadow.addEventListener('change', (e) => {
       if (e.target !== el.lang) return;
-      lang = el.lang.value;
+      const lang = el.lang.value;
       if (typeof handlers.onLanguage === 'function') handlers.onLanguage(lang);
+    });
+
+    // 拖動：小球拖自己、面板拖標題列；按鈕上按下不算拖動
+    el.chip.addEventListener('pointerdown', (e) => startDrag(e, 'chip'));
+    el.head.addEventListener('pointerdown', (e) => {
+      if (e.target.closest('button')) return;
+      startDrag(e, 'panel');
     });
 
     // 頁面自己的點擊／鍵盤處理器不要吃到我們的操作
@@ -122,15 +368,34 @@ window.WT = window.WT || {};
       shadow.addEventListener(type, (e) => e.stopPropagation());
     }
 
+    renderTexts();
+    applyPos();               // 先擺好位置再掛上去，避免第一格畫面閃在左上角
+    host.classList.remove('open');
     document.body.appendChild(host);
-    setOpen(false);
+    window.addEventListener('resize', applyPos);
     return true;
   }
 
-  function setOpen(open) {
+  // 語言下拉的選項值（我們只存顯示字串，跟 popup 保持一致）
+  function langOption() {
+    return LANGS.find((l) => CODES[l] === langKey) || '繁體中文';
+  }
+
+  function destroy() {
+    if (host && host.isConnected) host.remove();
+    host = null;
+    el = {};
+    open = false;
+  }
+
+  function setOpen(v) {
     if (!ensure()) return;
-    host.classList.toggle('open', open);
-    if (open) clearTimeout(collapseTimer);
+    open = v;
+    host.classList.toggle('open', v);
+    if (v) {
+      clearTimeout(collapseTimer);
+      applyPos();   // 面板現在才量得到高度，夾一次，免得展開後跑出畫面
+    }
   }
 
   function setStatus(kind) {
@@ -156,15 +421,107 @@ window.WT = window.WT || {};
     el.bar.style.width = `${Math.round(r * 100)}%`;
   }
 
+  // ── 拖動 ──────────────────────────────────────────
+
+  function startDrag(e, who) {
+    if (e.button !== undefined && e.button !== 0) return;
+    const base = who === 'chip'
+      ? chipPos()
+      : { left: el.panel.offsetLeft, top: el.panel.offsetTop };
+
+    dragging = {
+      who,
+      id: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      baseLeft: base.left,
+      baseTop: base.top,
+      moved: false,
+      left: base.left,
+      top: base.top
+    };
+
+    e.preventDefault();
+    window.addEventListener('pointermove', onDragMove, true);
+    window.addEventListener('pointerup', onDragEnd, true);
+    window.addEventListener('pointercancel', onDragEnd, true);
+  }
+
+  function onDragMove(e) {
+    if (!dragging || e.pointerId !== dragging.id) return;
+    const dx = e.clientX - dragging.startX;
+    const dy = e.clientY - dragging.startY;
+
+    // 手抖幾像素不算拖動，不然「點一下展開」會變成「拖到別的地方」
+    if (!dragging.moved) {
+      if (Math.abs(dx) + Math.abs(dy) < 5) return;
+      dragging.moved = true;
+    }
+
+    const { w, h } = viewport();
+    const target = dragging.who === 'chip' ? el.chip : el.panel;
+    const tw = dragging.who === 'chip' ? CHIP_W : (el.panel.offsetWidth || 244);
+    const th = dragging.who === 'chip' ? CHIP_H : (el.panel.offsetHeight || 210);
+
+    dragging.left = Math.round(clamp(dragging.baseLeft + dx, 8, w - tw - 8));
+    dragging.top = Math.round(clamp(dragging.baseTop + dy, 8, h - th - 8));
+
+    target.style.left = `${dragging.left}px`;
+    target.style.top = `${dragging.top}px`;
+  }
+
+  function onDragEnd(e) {
+    if (!dragging || e.pointerId !== dragging.id) return;
+    window.removeEventListener('pointermove', onDragMove, true);
+    window.removeEventListener('pointerup', onDragEnd, true);
+    window.removeEventListener('pointercancel', onDragEnd, true);
+
+    const d = dragging;
+    dragging = null;
+
+    if (!d.moved) {
+      // 只是點一下：小球 → 展開面板
+      if (d.who === 'chip') { userCollapsed = false; setOpen(true); }
+      return;
+    }
+
+    // 記住位置：下次開任何網頁都停在你放的地方
+    pos = { left: d.left, top: d.top };
+    savePos();
+    if (host && d.who === 'panel') {
+      // 拖的是面板：收起來時小球也要出現在同一個角落
+      el.chip.style.left = `${d.left}px`;
+      el.chip.style.top = `${d.top}px`;
+    }
+  }
+
+  function hideBall() {
+    hidden = true;
+    try { chrome.storage.local.set({ ballHidden: true }); } catch (e) { /* 忽略 */ }
+    destroy();
+  }
+
   WT.ui = {
     // main.js 啟動時把自己的函式交進來，面板上的按鈕才知道要叫誰
     init(h) {
       handlers = h || {};
+      try {
+        chrome.storage.local.get({ ballPos: null, ballHidden: false }, (s) => {
+          pos = s.ballPos || { left: null, top: null };
+          hidden = !!s.ballHidden;
+          if (!hidden) ensure();     // 預設就常駐在右下角，不用等 popup
+        });
+      } catch (e) {
+        ensure();
+      }
     },
 
     setLanguage(l) {
-      lang = l || lang;
-      if (el.lang) el.lang.value = lang;
+      if (!l) return;
+      langKey = CODES[l] || 'zhHant';
+      if (!host) return;
+      el.lang.value = langOption();
+      renderTexts();
     },
 
     // 開始／進行中的進度。total 用「批數」算，使用者看到的是「第幾批」。
@@ -174,7 +531,7 @@ window.WT = window.WT || {};
         userCollapsed = false;
         setOpen(true);
         setBar(0);
-        setMsg('準備翻譯…');
+        setMsg(WT.t('preparing'));
       } else if (!userCollapsed) {
         setOpen(true);
       }
@@ -182,7 +539,7 @@ window.WT = window.WT || {};
       setRunning(true);
 
       const pct = total ? Math.round((done / total) * 100) : 0;
-      setMsg(`翻譯中 ${done}/${total}（${pct}%）`);
+      setMsg(WT.t('progress', { done, total, pct }));
       setBar(total ? done / total : 0);
       el.chip.textContent = `${pct}%`;
     },
@@ -191,7 +548,7 @@ window.WT = window.WT || {};
       if (!ensure()) return;
       setStatus('ok');
       setRunning(false);
-      setMsg(text || '完成');
+      setMsg(text || WT.t('done', { n: 0 }));
       setBar(1);
       el.chip.textContent = '✓';
       clearTimeout(collapseTimer);
@@ -202,7 +559,7 @@ window.WT = window.WT || {};
       if (!ensure()) return;
       setStatus('err');
       setRunning(false);
-      setMsg(text || '發生錯誤');
+      setMsg(text || WT.t('failed'));
       el.chip.textContent = '!';
       setOpen(true);
     },
@@ -216,13 +573,37 @@ window.WT = window.WT || {};
     hide() {
       if (!ensure()) return;
       setOpen(false);
-      el.chip.textContent = '譯';
+      el.chip.textContent = WT.t('chipIdle');
       setStatus('');
     },
 
     show() {
       userCollapsed = false;
       setOpen(true);
+    },
+
+    hideBall,
+    showBall() {
+      hidden = false;
+      try { chrome.storage.local.set({ ballHidden: false }); } catch (e) { /* 忽略 */ }
+      ensure();
+    },
+    isHidden() {
+      return hidden;
     }
   };
+
+  // 在 popup 按「顯示小球」時，所有已開的分頁也要立刻回來（不只重新整理後的那頁）
+  try {
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area !== 'local' || !changes.ballHidden) return;
+      if (changes.ballHidden.newValue) {
+        hidden = true;
+        destroy();
+      } else {
+        hidden = false;
+        ensure();
+      }
+    });
+  } catch (e) { /* 沒有 storage 權限時就只是不能記住隱藏狀態 */ }
 })(window.WT = window.WT || {});

@@ -7,6 +7,9 @@ if (window.top === window) {
     progress() {}, done() {}, error() {}, hide() {}, note() {}, setLanguage() {}, init() {}
   };
 
+  // 介面文字跟著目標語言走（字典在 ui.js）；萬一 ui.js 沒載入就顯示 key，至少不會爆掉
+  const t = (key, vars) => (typeof WT.t === 'function' ? WT.t(key, vars) : key);
+
   // 文字節點 -> { original, text }
   //   original = 翻譯前的完整內容（含前後空白），還原時原封不動放回去
   //   text     = 我們填進去的內容，用來判斷「畫面上現在是不是我們的譯文」
@@ -169,13 +172,13 @@ if (window.top === window) {
   }
 
   async function translatePage() {
-    if (!document.body) return { ok: false, error: '這一頁還沒有內容，稍後再試' };
+    if (!document.body) return { ok: false, error: t('emptyPage') };
 
     // 例如翻到一半使用者按了下一個頁面（SPA 換網址）：
     // 直接拒絕會讓新頁面永遠沒被翻，所以排隊，等這一輪結束再跑一次。
     if (running) {
       pending = true;
-      return { ok: false, error: '正在翻譯中，請稍候', queued: true };
+      return { ok: false, error: t('queued'), queued: true };
     }
 
     running = true;
@@ -189,20 +192,20 @@ if (window.top === window) {
         return {
           ok: true,
           count: 0,
-          note: already.size ? '這一頁已經翻譯過了' : '沒有找到可翻譯的文字'
+          note: already.size ? t('already') : t('noText')
         };
       }
 
       const first = await runBatches(items);
       if (first.cancelled) {
-        return { ok: true, count: first.ok, cancelled: true, note: '已停止' };
+        return { ok: true, count: first.ok, cancelled: true, note: t('stopped') };
       }
 
       // 有些網站在載入後會整個重繪，把翻譯蓋掉。這裡只補「少量漏掉的」；
       // 若幾乎整頁都被重繪（代表補也補不完），就放棄——避免同一頁花兩倍錢。
       await sleep(1200);
       if (aborted) {
-        return { ok: true, count: first.ok, cancelled: true, note: '已停止' };
+        return { ok: true, count: first.ok, cancelled: true, note: t('stopped') };
       }
       let second = { ok: 0, cached: 0, failed: 0, cancelled: false };
       const left = WT.collect(document.body, {
@@ -216,17 +219,19 @@ if (window.top === window) {
       }
 
       if (second.cancelled) {
-        return { ok: true, count: first.ok + second.ok, cancelled: true, note: '已停止' };
+        return { ok: true, count: first.ok + second.ok, cancelled: true, note: t('stopped') };
       }
 
       const ok = first.ok + second.ok;
       const cached = first.cached + second.cached;
       const failed = first.failed + second.failed;
-      if (!ok && failed) return { ok: false, error: first.firstError || '翻譯失敗' };
+      if (!ok && failed) return { ok: false, error: first.firstError || t('failed') };
 
       // 快取率是這個專案最重要的省錢指標，直接顯示給使用者看
-      const cacheNote = cached ? `，${cached} 段來自快取` : '';
-      ui.done(`已翻譯 ${ok} 段${cacheNote}` + (failed ? `，${failed} 段失敗` : ''));
+      let msg = t('done', { n: ok });
+      if (cached) msg += t('doneCached', { c: cached });
+      if (failed) msg += t('doneFailed', { f: failed });
+      ui.done(msg);
       return { ok: true, count: ok, cached, failed };
     } finally {
       running = false;
@@ -263,7 +268,7 @@ if (window.top === window) {
     pending = false;
     askAbort();
 
-    if (wasRunning) ui.done('已停止（已翻好的保留）');
+    if (wasRunning) ui.done(t('stopped'));
     return { ok: true, wasRunning, count: translated.size };
   }
 
@@ -277,9 +282,9 @@ if (window.top === window) {
     ui.setLanguage(lang);
 
     if (translatedNodes().size) {
-      ui.note(`目標語言改為「${lang}」\n按「還原」再按「翻譯」才會用新語言重翻`);
+      ui.note(t('langChanged', { lang }));
     } else {
-      ui.note(`目標語言：${lang}\n按「翻譯」開始`);
+      ui.note(t('langSet', { lang }));
     }
     return { ok: true, changed: true };
   }
@@ -378,16 +383,16 @@ if (window.top === window) {
     translate: () => {
       translatePage()
         .then((r) => {
-          if (!r.ok) ui.error(r.error || '翻譯失敗');
-          else if (r.cancelled) ui.done(r.note || '已停止（已翻好的保留）');
-          else if (r.count === 0) ui.note(r.note || '沒有找到可翻譯的文字');
+          if (!r.ok) ui.error(r.error || t('failed'));
+          else if (r.cancelled) ui.done(r.note || t('stopped'));
+          else if (r.count === 0) ui.note(r.note || t('noText'));
         })
         .catch((e) => ui.error(e.message));
     },
     stop: () => stopPage(),
     restore: () => {
       const r = restorePage();
-      if (!r.count) ui.note('這一頁沒有翻譯過的內容');
+      if (!r.count) ui.note(t('nothingToRestore'));
     },
     onLanguage: (lang) => changeLanguage(lang)
   });

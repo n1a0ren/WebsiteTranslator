@@ -26,6 +26,11 @@
     .switch input:checked::after { left: 18px; }
     #status { margin-top: 10px; min-height: 18px; color: #555; white-space: pre-wrap; }
     .hint { color: #777; font-size: 12px; margin-top: 6px; }
+    .ballrow {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 10px; margin: 0 0 14px; color: #444;
+    }
+    .ballrow button { flex: none; padding: 5px 10px; }
     details.adv { margin-top: 12px; }
     details.adv summary { cursor: pointer; color: #444; }
     details.adv label { margin-top: 8px; }
@@ -38,6 +43,11 @@
     <span>進入網頁自動翻譯</span>
     <input type="checkbox" id="autoTranslate" />
   </label>
+
+  <div class="ballrow">
+    <span id="ballState">頁面小球：顯示中</span>
+    <button id="showBall">顯示小球</button>
+  </div>
 
   <label for="baseURL">Base URL</label>
   <input id="baseURL" placeholder="https://api.deepseek.com/v1" />

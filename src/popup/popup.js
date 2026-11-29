@@ -206,6 +206,23 @@ $('autoTranslate').addEventListener('change', async () => {
   }
 });
 
+// ---------- 頁面小球 ----------
+
+// 小球是 content script 畫在網頁上的；它自己會讀這兩個值。
+// 這裡只負責「顯示目前狀態」與「重新叫出來」。
+async function loadBallState() {
+  const { ballHidden } = await chrome.storage.local.get({ ballHidden: false });
+  $('ballState').textContent = ballHidden ? '頁面小球：已隱藏' : '頁面小球：顯示中';
+  $('showBall').disabled = !ballHidden;
+}
+
+$('showBall').addEventListener('click', async () => {
+  // 設成 false 後，所有已開分頁的 content script 會透過 storage.onChanged 立刻把小球畫回來
+  await chrome.storage.local.set({ ballHidden: false });
+  loadBallState();
+  setStatus('已顯示頁面小球');
+});
+
 // ---------- 快取 ----------
 
 async function loadCacheInfo() {
@@ -232,6 +249,7 @@ $('clearCache').addEventListener('click', async () => {
 
 load();
 loadAuto();
+loadBallState();
 loadCacheInfo();
 
 // 打開 popup 時問一次：如果這一頁還在翻譯，就顯示目前進度

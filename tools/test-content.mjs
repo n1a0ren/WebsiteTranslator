@@ -23,7 +23,7 @@ function boot({ autoTranslate = false, targetLang = '繁體中文', body, overri
     calls: [], onMessage: null, onChanged: null,
     failCalls: new Set(), slowCalls: new Set(),
     failMessage: '模擬失敗', aborts: 0,
-    notes: [], syncWrites: [], handlers: null, uiLang: null
+    notes: [], dones: [], syncWrites: [], handlers: null, uiLang: null
   };
   const doc = makeDocument(body);
 
@@ -60,7 +60,7 @@ function boot({ autoTranslate = false, targetLang = '繁體中文', body, overri
     storage: {
       sync: {
         // 模擬 main.js 傳進來的預設值 + 使用者存過的設定
-        get(defaults, cb) { cb({ ...defaults, autoTranslate, ...overrides }); },
+        get(defaults, cb) { cb({ ...defaults, autoTranslate, targetLang, ...overrides }); },
         set(obj, cb) { env.syncWrites.push(obj); if (cb) cb(); }
       },
       onChanged: { addListener(fn) { env.onChanged = fn; } }
@@ -78,8 +78,10 @@ function boot({ autoTranslate = false, targetLang = '繁體中文', body, overri
     location: { href: 'https://example.com/' },
     // 假的面板：記錄它被叫了什麼，UI 本身不在這裡測（那要真的瀏覽器才看得出好不好看）
     WT: {
+      // 介面文字：真的字典在 ui.js，這裡回 key 就好，測試只驗「有沒有叫對」
+      t: (key) => key,
       ui: {
-        progress: noop, done: noop, error: noop, hide: noop,
+        progress: noop, done: (t) => env.dones.push(t), error: noop, hide: noop,
         note: (t) => env.notes.push(t),
         setLanguage: (l) => { env.uiLang = l; },
         init: (h) => { env.handlers = h; }
@@ -161,7 +163,7 @@ const page = (...children) => E('body', children);
   check('兩批以內只呼叫一次 API', env.calls.length === 1, 'calls=' + env.calls.length);
 
   const res2 = await ask(env, { type: 'WT_TRANSLATE_PAGE' });
-  check('再按一次回報已翻譯', res2.count === 0 && /已經翻譯/.test(res2.note), JSON.stringify(res2));
+  check('再按一次回報已翻譯', res2.count === 0 && res2.note === 'already', JSON.stringify(res2));
 
   const res3 = await ask(env, { type: 'WT_RESTORE_PAGE' });
   check('還原回原文', res3.count === 3 && body.textContent === 'Hello worldSecond line', body.textContent);
@@ -350,11 +352,25 @@ const page = (...children) => E('body', children);
   check('面板換語言會存進設定',
     env.syncWrites.some((w) => w.targetLang === '日本語'), JSON.stringify(env.syncWrites));
   check('已翻譯時只提示、不自動重翻',
-    env.notes.some((n) => n.includes('還原')) && env.calls.length === 1,
+    env.notes.includes('langChanged') && env.calls.length === 1,
     JSON.stringify(env.notes) + ' calls=' + env.calls.length);
 
   env.handlers.restore();
   check('面板的還原可用', !body.textContent.includes('【譯】'), body.textContent);
+}
+
+// 19. 介面文字跟著目標語言：英文目標時面板也要收到 English；完成的訊息由 key 組出來
+{
+  const body = page(E('p', [T('Hello world here.')]));
+  const { env } = boot({ body, targetLang: 'English' });
+  env.allCached = true;
+  const res = await ask(env, { type: 'WT_TRANSLATE_PAGE' });
+
+  check('目標語言是英文時面板也切成英文', env.uiLang === 'English', String(env.uiLang));
+  check('完成訊息是用字典 key 組的（含快取段）',
+    env.dones.some((m) => m.includes('done') && m.includes('doneCached')),
+    JSON.stringify(env.dones));
+  check('英文目標也要回報快取', res.cached === 1 && res.count === 1, JSON.stringify(res));
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);
