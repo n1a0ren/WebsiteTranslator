@@ -44,6 +44,7 @@ window.WT = window.WT || {};
       emptyPage: '這一頁還沒有內容，稍後再試',
       failed: '翻譯失敗',
       nothingToRestore: '這一頁沒有翻譯過的內容',
+      newContent: '有 {n} 段新內容，按「翻譯」補上',
       langChanged: '目標語言改為「{lang}」\n按「還原」再按「翻譯」才會用新語言重翻',
       langSet: '目標語言：{lang}\n按「翻譯」開始',
       chipIdle: '譯'
@@ -74,6 +75,7 @@ window.WT = window.WT || {};
       emptyPage: '这一页还没有内容，请稍后再试',
       failed: '翻译失败',
       nothingToRestore: '这一页没有翻译过的内容',
+      newContent: '有 {n} 段新内容，按「翻译」补上',
       langChanged: '目标语言改为「{lang}」\n按「还原」再按「翻译」才会用新语言重翻',
       langSet: '目标语言：{lang}\n按「翻译」开始',
       chipIdle: '译'
@@ -104,6 +106,7 @@ window.WT = window.WT || {};
       emptyPage: 'This page has no content yet, try again later',
       failed: 'Translation failed',
       nothingToRestore: 'Nothing to restore on this page',
+      newContent: '{n} new passages loaded — press Translate to add them',
       langChanged: 'Target language changed to "{lang}"\nPress Restore, then Translate, to redo it',
       langSet: 'Target language: {lang}\nPress Translate to start',
       chipIdle: 'A'
@@ -134,6 +137,7 @@ window.WT = window.WT || {};
       emptyPage: 'このページはまだ内容がありません',
       failed: '翻訳に失敗しました',
       nothingToRestore: 'このページに戻せる翻訳はありません',
+      newContent: '新しい文章が {n} 件あります。「翻訳」を押してください',
       langChanged: '翻訳先を「{lang}」に変更しました\n「元に戻す」→「翻訳」でやり直せます',
       langSet: '翻訳先：{lang}\n「翻訳」を押して開始',
       chipIdle: 'あ'
@@ -164,6 +168,7 @@ window.WT = window.WT || {};
       emptyPage: '이 페이지에는 아직 내용이 없습니다',
       failed: '번역 실패',
       nothingToRestore: '되돌릴 번역이 없습니다',
+      newContent: '새 문장이 {n}개 있습니다. "번역"을 누르세요',
       langChanged: '대상 언어를 "{lang}"(으)로 변경했습니다\n"복원" 후 "번역"을 눌러 다시 번역하세요',
       langSet: '대상 언어: {lang}\n"번역"을 눌러 시작',
       chipIdle: '가'

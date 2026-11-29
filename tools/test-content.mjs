@@ -23,7 +23,10 @@ function boot({ autoTranslate = false, targetLang = '繁體中文', body, overri
     calls: [], onMessage: null, onChanged: null,
     failCalls: new Set(), slowCalls: new Set(),
     failMessage: '模擬失敗', aborts: 0,
-    notes: [], dones: [], syncWrites: [], handlers: null, uiLang: null, auto: null
+    notes: [], dones: [], syncWrites: [], handlers: null, uiLang: null, auto: null,
+    observing: false, observerCb: null,
+    // 測試用：模擬頁面「又長出新內容」→ 觸發 MutationObserver 的回呼
+    mutate() { if (env.observing && env.observerCb) env.observerCb([]); }
   };
   const doc = makeDocument(body);
 
@@ -73,6 +76,12 @@ function boot({ autoTranslate = false, targetLang = '繁體中文', body, overri
     console,
     NodeFilter: { SHOW_TEXT: 4 },
     getComputedStyle: computedStyle,
+    // 只要「有在監聽、有回呼」就夠了：真正的變動由 env.mutate() 手動觸發
+    MutationObserver: class {
+      constructor(cb) { env.observerCb = cb; }
+      observe() { env.observing = true; }
+      disconnect() { env.observing = false; env.observerCb = null; }
+    },
     setTimeout: (fn, ms) => setTimeout(fn, Math.max(1, Math.round(ms / 100))),
     setInterval: (fn, ms) => setInterval(fn, Math.max(1, Math.round(ms / 100))),
     location: { href: 'https://example.com/' },
@@ -407,6 +416,71 @@ const page = (...children) => E('body', children);
   const off = await ask(env, { type: 'WT_SET_AUTO', on: false });
   check('指定關閉也有效', off.ok === true && off.on === false, JSON.stringify(off));
   check('關閉後小球變回紅', env.auto === false, String(env.auto));
+}
+
+// 22. 動態內容（自動模式）：滑出來的新內容自己翻
+{
+  const body = page(E('p', [T('First paragraph')]));
+  const { env } = boot({ autoTranslate: true, body });
+
+  await until(() => env.calls.length >= 1, 500);
+  check('自動模式會先翻現有內容', env.calls.length === 1, 'calls=' + env.calls.length);
+  check('翻完就開始監聽動態內容', env.observing === true, String(env.observing));
+
+  const p = E('p', [T('Second paragraph')]);
+  p.parentElement = body;
+  body.children.push(p);
+
+  const before = env.calls.length;
+  env.mutate();
+  await until(() => env.calls.length > before, 500);
+  check('新長出來的內容會自動翻', env.calls.length === before + 1, 'calls=' + env.calls.length);
+  check('新內容有填回畫面', p.textContent.includes('【譯】Second paragraph'), p.textContent);
+}
+
+// 23. 動態內容（手動模式）：只提示，不花錢；按翻譯才補
+{
+  const body = page(E('p', [T('First paragraph')]));
+  const { env } = boot({ autoTranslate: false, body });
+
+  const r = await ask(env, { type: 'WT_TRANSLATE_PAGE' });
+  check('手動模式先翻現有內容', r.ok && r.count === 1, JSON.stringify(r));
+  check('手動模式翻完也會監聽', env.observing === true, String(env.observing));
+
+  const p = E('p', [T('Later loaded text')]);
+  p.parentElement = body;
+  body.children.push(p);
+
+  const before = env.calls.length;
+  env.mutate();
+  await wait(60);
+  check('手動模式偵測到新內容也不花錢', env.calls.length === before, 'calls=' + env.calls.length);
+  check('手動模式會提示有新內容', env.notes.includes('newContent'), JSON.stringify(env.notes));
+
+  const r2 = await ask(env, { type: 'WT_TRANSLATE_PAGE' });
+  check('按翻譯只補新的段落', r2.ok && r2.count === 1 && env.calls.length === before + 1,
+    `count=${r2.count} calls=${env.calls.length}`);
+  check('新段落翻好了', p.textContent.includes('【譯】'), p.textContent);
+}
+
+// 24. 還原之後不再監聽：否則還原本身也會被當成「新內容」
+{
+  const body = page(E('p', [T('First paragraph')]));
+  const { env } = boot({ autoTranslate: false, body });
+
+  await ask(env, { type: 'WT_TRANSLATE_PAGE' });
+  check('翻譯後在監聽', env.observing === true, String(env.observing));
+
+  await ask(env, { type: 'WT_RESTORE_PAGE' });
+  check('還原後停止監聽', env.observing === false, String(env.observing));
+
+  const p = E('p', [T('After restore')]);
+  p.parentElement = body;
+  body.children.push(p);
+  const before = env.calls.length;
+  env.mutate();
+  await wait(40);
+  check('還原後不會自己翻回來', env.calls.length === before, 'calls=' + env.calls.length);
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

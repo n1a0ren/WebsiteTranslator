@@ -171,6 +171,75 @@ if (window.top === window) {
     return { ok, cached, failed, firstError, cancelled: aborted };
   }
 
+  // ── 動態內容（無限滾動、載入後才生成的內容）─────────────
+  // X／YouTube／電商評論是「滾到哪才載入」，翻完當下看到的只是冰山一角。
+  // 這裡監聽 DOM 變動，等頁面安靜 700ms 後只掃「還沒翻的」節點。
+  // 監聽只在兩種情況開著：自動翻譯開著，或這一頁已經翻過（見 armObserver）。
+  // 我們的回填也會觸發 mutation，但掃描時 already 會把譯文排除掉，掃到 0 段就結束。
+  const SCAN_DELAY = 700;
+  let observer = null;
+  let observerTarget = null;   // 監聽的是哪個 body：SPA 換頁時 body 可能整個被換掉
+  let scanTimer = 0;
+
+  function armObserver() {
+    if (!document.body) return;
+    if (observer && observerTarget === document.body) return;
+    if (observer) { observer.disconnect(); observer = null; }
+    observer = new MutationObserver(() => {
+      if (aborted) return;        // 已經停止／還原：不要再自己動起來
+      scheduleScan();
+    });
+    // characterData：有些網站不是新增節點，而是把舊節點的文字換掉
+    observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+    observerTarget = document.body;
+  }
+
+  function disarmObserver() {
+    if (observer) { observer.disconnect(); observer = null; }
+    observerTarget = null;
+    if (scanTimer) { clearTimeout(scanTimer); scanTimer = 0; }
+  }
+
+  function scheduleScan() {
+    if (scanTimer) return;    // 無限滾動會連續觸發，合併成一次
+    scanTimer = setTimeout(() => {
+      scanTimer = 0;
+      scanNewContent().catch((e) => console.warn('[WT] 掃描新內容失敗：', e.message));
+    }, SCAN_DELAY);
+  }
+
+  async function scanNewContent() {
+    if (aborted || !document.body) return;
+    if (running) { scheduleScan(); return; }   // 等這一輪翻完再掃
+
+    prune();
+    const already = translatedNodes();
+    // 沒翻過的頁面不要雞婆：使用者可能只是路過
+    if (!already.size && !settings.autoTranslate) return;
+
+    const items = WT.collect(document.body, { targetLang: settings.targetLang, already });
+    if (!items.length) return;
+
+    if (!settings.autoTranslate) {
+      // 手動模式：只提醒，不花錢。使用者按「翻譯」時就只會翻這些新的段落
+      ui.note(t('newContent', { n: items.length }));
+      return;
+    }
+
+    // 自動模式：直接翻，刻意不設上限——使用者要的就是「滑到哪翻到哪」
+    running = true;
+    try {
+      const r = await runBatches(items);
+      if (r.cancelled) return;
+      let msg = t('done', { n: r.ok });
+      if (r.cached) msg += t('doneCached', { c: r.cached });
+      if (r.failed) msg += t('doneFailed', { f: r.failed });
+      ui.done(msg);
+    } finally {
+      running = false;
+    }
+  }
+
   async function translatePage() {
     if (!document.body) return { ok: false, error: t('emptyPage') };
 
@@ -235,6 +304,8 @@ if (window.top === window) {
       return { ok: true, count: ok, cached, failed };
     } finally {
       running = false;
+      // 翻完了才開始監聽動態內容：沒翻過的頁面監聽只是白費效能
+      if (translated.size) armObserver();
       if (pending) {
         pending = false;
         setTimeout(() => translatePage().catch(() => {}), 0);
@@ -248,6 +319,8 @@ if (window.top === window) {
     aborted = true;
     pending = false;
     askAbort();
+    // 還原後不要再監聽：還原本身也是一堆 mutation，會立刻跳出「有 N 段新內容」
+    disarmObserver();
 
     let count = 0;
     for (const [node, rec] of translated) {
@@ -361,6 +434,8 @@ if (window.top === window) {
     ui.setLanguage(settings.targetLang);
     // 小球顏色由自動翻譯狀態決定（綠＝開、紅＝關）
     if (typeof ui.setAuto === 'function') ui.setAuto(settings.autoTranslate);
+    // 自動翻譯開著：即使這一頁還沒翻過，也要盯動態內容（內容可能是慢慢長出來的）
+    if (settings.autoTranslate) armObserver();
   }
 
   // popup 或面板改了設定時，這裡不用重新載入頁面也能知道
@@ -369,6 +444,7 @@ if (window.top === window) {
     if (changes.autoTranslate) {
       settings.autoTranslate = !!changes.autoTranslate.newValue;
       if (typeof ui.setAuto === 'function') ui.setAuto(settings.autoTranslate);
+      if (settings.autoTranslate) armObserver();
     }
     if (changes.targetLang) {
       settings.targetLang = changes.targetLang.newValue || '繁體中文';
@@ -400,6 +476,7 @@ if (window.top === window) {
     ui.setAuto(settings.autoTranslate);
     chrome.storage.sync.set({ autoTranslate: settings.autoTranslate });
     if (settings.autoTranslate) {
+      armObserver();            // 自動模式：一載入就開始盯動態內容
       autoTranslate();          // 打開就順便翻當前頁，跟 popup 的行為一致
     } else {
       ui.note(t('autoOff'));
