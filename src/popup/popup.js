@@ -92,4 +92,35 @@ $('restore').addEventListener('click', async () => {
   }
 });
 
+// ---------- 自動翻譯開關 ----------
+
+async function loadAuto() {
+  const { autoTranslate } = await chrome.storage.sync.get({ autoTranslate: false });
+  $('autoTranslate').checked = !!autoTranslate;
+}
+
+$('autoTranslate').addEventListener('change', async () => {
+  const on = $('autoTranslate').checked;
+  await chrome.storage.sync.set({ autoTranslate: on });
+
+  if (!on) {
+    // 只停止「以後自動翻」，目前頁面維持翻譯後的樣子，要回復請按「還原」
+    setStatus('已關閉自動翻譯');
+    return;
+  }
+
+  // 剛打開時，目前這一頁也順便翻一下，才不會看起來像沒反應
+  setStatus('已開啟自動翻譯');
+  try {
+    const res = await sendToPage({ type: 'WT_TRANSLATE_PAGE' });
+    if (res.ok && res.count) setStatus('已開啟自動翻譯，並翻譯了這一頁');
+    else if (res.ok) setStatus('已開啟自動翻譯（這一頁已經翻過了）');
+    else setStatus('已開啟自動翻譯。這一頁沒翻：' + res.error);
+  } catch (e) {
+    // 在 edge:// 或擴充功能頁上叫不到 content script，這不算錯誤
+    setStatus('已開啟自動翻譯（這一頁無法翻譯，切到一般網頁就會自動翻）');
+  }
+});
+
 load();
+loadAuto();

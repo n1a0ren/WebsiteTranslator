@@ -55,4 +55,14 @@ if (window.top === window) {
       sendResponse(restorePage());
     }
   });
+
+  // 「自動翻譯」開著時，頁面一載入就自己翻，不用開 popup。
+  // 注意：這裡只讀設定，不會去改設定；設定是 popup 在管的。
+  chrome.storage.sync.get({ autoTranslate: false }, ({ autoTranslate }) => {
+    if (!autoTranslate) return;
+    translatePage().catch((e) => {
+      // 自動模式下失敗不適合跳提示干擾閱讀，只留在 console 供除錯
+      console.warn('[WT] 自動翻譯失敗：', e.message);
+    });
+  });
 }
