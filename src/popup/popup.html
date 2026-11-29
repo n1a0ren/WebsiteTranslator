@@ -4,14 +4,52 @@
   <meta charset="utf-8" />
   <title>AI 翻譯</title>
   <style>
-    body { width: 260px; margin: 0; padding: 14px; font-family: system-ui, sans-serif; }
-    h1 { font-size: 15px; margin: 0 0 10px; }
-    button { width: 100%; padding: 8px; cursor: pointer; }
+    body { width: 300px; margin: 0; padding: 14px; font-family: system-ui, sans-serif; font-size: 13px; }
+    h1 { font-size: 15px; margin: 0 0 12px; }
+    label { display: block; margin: 8px 0 3px; color: #444; }
+    input, select { width: 100%; box-sizing: border-box; padding: 6px; }
+    .row { display: flex; gap: 8px; margin-top: 14px; }
+    button { flex: 1; padding: 7px; cursor: pointer; }
+    button.primary { font-weight: 600; }
+    hr { border: none; border-top: 1px solid #ddd; margin: 16px 0 0; }
+    #status { margin-top: 10px; min-height: 18px; color: #555; white-space: pre-wrap; }
   </style>
 </head>
 <body>
   <h1>AI 網頁翻譯</h1>
-  <button id="hello">測試</button>
+
+  <label for="baseURL">Base URL</label>
+  <input id="baseURL" placeholder="https://api.deepseek.com/v1" />
+
+  <label for="apiKey">API Key</label>
+  <input id="apiKey" type="password" placeholder="sk-..." />
+
+  <label for="model">Model</label>
+  <input id="model" placeholder="deepseek-chat" />
+
+  <label for="targetLang">目標語言</label>
+  <select id="targetLang">
+    <option>繁體中文</option>
+    <option>简体中文</option>
+    <option>English</option>
+    <option>日本語</option>
+    <option>한국어</option>
+  </select>
+
+  <div class="row">
+    <button id="save">儲存</button>
+    <button id="test">測試連線</button>
+  </div>
+
+  <hr />
+
+  <div class="row">
+    <button id="translate" class="primary">翻譯此頁</button>
+    <button id="restore">還原</button>
+  </div>
+
+  <div id="status"></div>
+
   <script src="popup.js"></script>
 </body>
 </html>
