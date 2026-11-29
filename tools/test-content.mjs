@@ -393,5 +393,21 @@ const page = (...children) => E('body', children);
     env.syncWrites.some((w) => w.autoTranslate === false), JSON.stringify(env.syncWrites));
 }
 
+// 21. 右鍵選單／快捷鍵送進來的訊息：切換自動翻譯要真的改設定、回報狀態
+{
+  const body = page(E('p', [T('Hello world here.')]));
+  const { env } = boot({ body });
+
+  const on = await ask(env, { type: 'WT_TOGGLE_AUTO' });
+  check('快捷鍵可切換自動翻譯（開）', on.ok === true && on.on === true, JSON.stringify(on));
+  check('切換後設定有寫回 sync',
+    env.syncWrites.some((w) => w.autoTranslate === true), JSON.stringify(env.syncWrites));
+  check('切換後小球變綠', env.auto === true, String(env.auto));
+
+  const off = await ask(env, { type: 'WT_SET_AUTO', on: false });
+  check('指定關閉也有效', off.ok === true && off.on === false, JSON.stringify(off));
+  check('關閉後小球變回紅', env.auto === false, String(env.auto));
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

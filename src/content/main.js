@@ -326,6 +326,17 @@ if (window.top === window) {
       sendResponse(stopPage());
     }
 
+    // 右鍵選單／快捷鍵切換自動翻譯（面板上的開關也是走同一條路）
+    if (msg.type === 'WT_TOGGLE_AUTO') {
+      setAutoTranslate(!settings.autoTranslate);
+      sendResponse({ ok: true, on: settings.autoTranslate });
+    }
+
+    if (msg.type === 'WT_SET_AUTO') {
+      setAutoTranslate(!!msg.on);
+      sendResponse({ ok: true, on: settings.autoTranslate });
+    }
+
     // popup 每次打開都可以問一下「現在在翻嗎、跑到幾分之幾」
     if (msg.type === 'WT_STATUS') {
       sendResponse({ ok: true, running, done: progress.done, total: progress.total });

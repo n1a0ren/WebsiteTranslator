@@ -273,3 +273,60 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 });
+
+// ── 快捷鍵與右鍵選單 ─────────────────────────────────────
+// 兩者都只是「幫使用者按一下面板上那顆按鈕」：把訊息轉給分頁裡的 content script。
+// 在 edge:// 或擴充功能頁上沒有 content script，送不到是正常的，不用報錯。
+
+function sendToTab(tabId, type) {
+  if (tabId == null || !type) return;
+  chrome.tabs.sendMessage(tabId, { type }, () => {
+    // 讀一次 lastError 讓瀏覽器不要把「收不到」當成未處理的錯誤
+    void chrome.runtime.lastError;
+  });
+}
+
+const MENUS = [
+  { id: 'wt-translate', title: '翻譯此頁（AI）', contexts: ['page', 'frame', 'selection'] },
+  { id: 'wt-restore', title: '還原原文', contexts: ['page', 'frame'] },
+  { id: 'wt-stop', title: '停止翻譯', contexts: ['page', 'frame'] },
+  { id: 'wt-sep', type: 'separator', contexts: ['page', 'frame'] },
+  { id: 'wt-auto', title: '自動翻譯（開／關）', contexts: ['page', 'frame'] }
+];
+
+function createMenus() {
+  // 先清再建：重裝或更新時才不會出現兩份一模一樣的選單
+  chrome.contextMenus.removeAll(() => {
+    for (const m of MENUS) chrome.contextMenus.create(m);
+  });
+}
+
+chrome.runtime.onInstalled.addListener(createMenus);
+chrome.runtime.onStartup.addListener(createMenus);
+
+chrome.contextMenus.onClicked.addListener((info, tab) => {
+  if (!tab || tab.id == null) return;
+  const map = {
+    'wt-translate': 'WT_TRANSLATE_PAGE',
+    'wt-restore': 'WT_RESTORE_PAGE',
+    'wt-stop': 'WT_STOP_PAGE',
+    'wt-auto': 'WT_TOGGLE_AUTO'
+  };
+  sendToTab(tab.id, map[info.menuItemId]);
+});
+
+// 快捷鍵：Alt+Shift+E 翻譯、Alt+Shift+R 還原、Alt+Shift+A 自動翻譯開關。
+// 使用者可以在 edge://extensions/shortcuts 改（有些網站或輸入法會佔用這些組合）。
+chrome.commands.onCommand.addListener((command) => {
+  const map = {
+    'translate-page': 'WT_TRANSLATE_PAGE',
+    'restore-page': 'WT_RESTORE_PAGE',
+    'toggle-auto': 'WT_TOGGLE_AUTO'
+  };
+  const type = map[command];
+  if (!type) return;
+  chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+    const tab = tabs && tabs[0];
+    if (tab) sendToTab(tab.id, type);
+  });
+});

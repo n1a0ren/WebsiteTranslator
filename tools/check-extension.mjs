@@ -40,8 +40,25 @@ if (m) {
     for (const f of cs.js || []) refs.push(f);
     for (const f of cs.css || []) refs.push(f);
   }
+  // 圖示是最容易被改壞的地方（改名、忘了 commit），一起檢查
+  for (const f of Object.values(m.icons || {})) refs.push(f);
+  for (const f of Object.values(m.action?.default_icon || {})) refs.push(f);
+
   for (const r of Array.from(new Set(refs))) {
     ok('檔案存在 ' + r, fs.existsSync(r));
+  }
+
+  // 圖示必須是 PNG：Edge 不吃 SVG，也不吃改過副檔名的東西
+  for (const r of Object.keys(m.icons || {})) {
+    const f = m.icons[r];
+    const head = fs.existsSync(f) ? fs.readFileSync(f).subarray(0, 4) : null;
+    const isPng = head && head[0] === 0x89 && head[1] === 0x50 && head[2] === 0x4E && head[3] === 0x47;
+    ok(`圖示 ${f} 是 PNG`, !!isPng);
+  }
+
+  // 快捷鍵：一定要有描述，不然 edge://extensions/shortcuts 會顯示空白
+  for (const [name, cmd] of Object.entries(m.commands || {})) {
+    ok(`快捷鍵 ${name} 有 description`, typeof cmd.description === 'string' && cmd.description.length > 0);
   }
 
   // 所有會被瀏覽器執行的 JS 都先編譯一次，語法錯在這裡就會現形（不用開瀏覽器）

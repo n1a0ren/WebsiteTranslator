@@ -37,13 +37,31 @@ function makeStorage(initial = {}) {
 const MARKER = '待翻譯內容：\n';
 
 function boot({ model = 'deepseek-chat', targetLang = '繁體中文', failTexts = new Set(), hangTexts = new Set() } = {}) {
-  const env = { fetches: 0, onMessage: null, failTexts, hangTexts, rewrite: {} };
+  const env = {
+    fetches: 0, onMessage: null, failTexts, hangTexts, rewrite: {},
+    menus: [], sent: [], activeTabs: [{ id: 7 }]
+  };
   env.local = makeStorage({ apiKey: 'sk-test' });
   env.sync = makeStorage({ baseURL: 'https://api.test/v1', model, targetLang });
 
   const chrome = {
-    runtime: { onMessage: { addListener(fn) { env.onMessage = fn; } } },
-    storage: { sync: env.sync, local: env.local }
+    runtime: {
+      onMessage: { addListener(fn) { env.onMessage = fn; } },
+      onInstalled: { addListener(fn) { env.onInstalled = fn; } },
+      onStartup: { addListener(fn) { env.onStartup = fn; } }
+    },
+    storage: { sync: env.sync, local: env.local },
+    // 右鍵選單與快捷鍵：這裡只驗「有沒有註冊」，真正的點擊要人工在瀏覽器裡試
+    contextMenus: {
+      removeAll(cb) { if (cb) cb(); },
+      create(item) { env.menus.push(item); },
+      onClicked: { addListener(fn) { env.onMenuClick = fn; } }
+    },
+    commands: { onCommand: { addListener(fn) { env.onCommand = fn; } } },
+    tabs: {
+      sendMessage(tabId, msg, cb) { env.sent.push({ tabId, msg }); if (cb) cb(); },
+      query(_q, cb) { cb(env.activeTabs); }
+    }
   };
 
   const sandbox = {
@@ -222,6 +240,31 @@ const translate = (env, texts) =>
   check('快取裡存的也是半形',
     again.items[0].text === '共 12 項（約 3 成）' && env.fetches === 1,
     again.items[0].text + ' fetches=' + env.fetches);
+}
+
+// 12. 右鍵選單與快捷鍵：註冊了，而且點下去／按下去會把訊息轉給分頁
+{
+  const env = boot();
+  env.onInstalled();
+  check('安裝時會建立右鍵選單',
+    env.menus.some((m) => m.id === 'wt-translate') && env.menus.filter((m) => m.type === 'separator').length === 1,
+    JSON.stringify(env.menus.map((m) => m.id)));
+
+  env.onMenuClick({ menuItemId: 'wt-translate' }, { id: 42 });
+  check('右鍵「翻譯此頁」會通知該分頁',
+    env.sent.some((s) => s.tabId === 42 && s.msg.type === 'WT_TRANSLATE_PAGE'), JSON.stringify(env.sent));
+
+  env.onCommand('translate-page');
+  check('快捷鍵翻譯會找當前分頁',
+    env.sent.some((s) => s.tabId === 7 && s.msg.type === 'WT_TRANSLATE_PAGE'), JSON.stringify(env.sent));
+
+  const before = env.sent.length;
+  env.onCommand('no-such-command');
+  check('未知的快捷鍵不會亂送訊息', env.sent.length === before, String(env.sent.length));
+
+  const before2 = env.sent.length;
+  env.onMenuClick({ menuItemId: 'no-such-menu' }, { id: 42 });
+  check('未知的選單項目也不會亂送', env.sent.length === before2, String(env.sent.length));
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

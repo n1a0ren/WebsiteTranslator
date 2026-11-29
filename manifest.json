@@ -1,16 +1,40 @@
 {
   "manifest_version": 3,
   "name": "AI 網頁翻譯",
-  "version": "0.6.3",
+  "version": "0.7.0",
   "description": "用 LLM 把網頁文字翻成你的語言，可還原。",
-  "permissions": ["storage"],
+  "permissions": ["storage", "contextMenus"],
   "host_permissions": ["<all_urls>"],
+  "icons": {
+    "16": "icons/16.png",
+    "32": "icons/32.png",
+    "48": "icons/48.png",
+    "128": "icons/128.png"
+  },
   "background": {
     "service_worker": "src/background/service-worker.js"
   },
   "action": {
     "default_popup": "src/popup/popup.html",
-    "default_title": "AI 翻譯"
+    "default_title": "AI 翻譯",
+    "default_icon": {
+      "16": "icons/16.png",
+      "32": "icons/32.png"
+    }
+  },
+  "commands": {
+    "translate-page": {
+      "suggested_key": { "default": "Alt+Shift+E" },
+      "description": "翻譯目前頁面"
+    },
+    "restore-page": {
+      "suggested_key": { "default": "Alt+Shift+R" },
+      "description": "還原目前頁面"
+    },
+    "toggle-auto": {
+      "suggested_key": { "default": "Alt+Shift+A" },
+      "description": "開關自動翻譯"
+    }
   },
   "content_scripts": [
     {
