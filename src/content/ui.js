@@ -32,6 +32,8 @@ window.WT = window.WT || {};
       auto: '自動翻譯',
       autoOn: '已開啟自動翻譯',
       autoOff: '已關閉自動翻譯',
+      stateOn: '開啟',
+      stateOff: '關閉',
       done: '已翻譯 {n} 段',
       doneCached: '，{c} 段來自快取',
       doneFailed: '，{f} 段失敗',
@@ -60,6 +62,8 @@ window.WT = window.WT || {};
       auto: '自动翻译',
       autoOn: '已开启自动翻译',
       autoOff: '已关闭自动翻译',
+      stateOn: '开启',
+      stateOff: '关闭',
       done: '已翻译 {n} 段',
       doneCached: '，{c} 段来自缓存',
       doneFailed: '，{f} 段失败',
@@ -88,6 +92,8 @@ window.WT = window.WT || {};
       auto: 'Auto-translate',
       autoOn: 'Auto-translate turned on',
       autoOff: 'Auto-translate turned off',
+      stateOn: 'On',
+      stateOff: 'Off',
       done: 'Translated {n} segments',
       doneCached: ', {c} from cache',
       doneFailed: ', {f} failed',
@@ -116,6 +122,8 @@ window.WT = window.WT || {};
       auto: '自動翻訳',
       autoOn: '自動翻訳をオンにしました',
       autoOff: '自動翻訳をオフにしました',
+      stateOn: 'オン',
+      stateOff: 'オフ',
       done: '{n} 件を翻訳しました',
       doneCached: '、{c} 件はキャッシュ',
       doneFailed: '、{f} 件失敗',
@@ -144,6 +152,8 @@ window.WT = window.WT || {};
       auto: '자동 번역',
       autoOn: '자동 번역을 켰습니다',
       autoOff: '자동 번역을 껐습니다',
+      stateOn: '켜짐',
+      stateOff: '꺼짐',
       done: '{n}개 문단 번역 완료',
       doneCached: ', {c}개는 캐시에서',
       doneFailed: ', {f}개 실패',
@@ -210,6 +220,9 @@ window.WT = window.WT || {};
     /* 自動翻譯開關：紅＝關、綠＝開，跟右下角小球同色 */
     .auto { display: flex; align-items: center; justify-content: space-between; gap: 8px;
             margin: 0 0 8px; color: #333; cursor: pointer; user-select: none; }
+    .auto-right { display: flex; align-items: center; gap: 7px; }
+    .auto-state { font-size: 11px; color: #8a9099; }
+    .auto-state.on { color: #1a9d5a; font-weight: 600; }
     .auto-in { -webkit-appearance: none; appearance: none; flex: none; width: 34px; height: 20px;
                margin: 0; border-radius: 10px; background: #d9473f; position: relative;
                cursor: pointer; transition: background .15s; }
@@ -240,7 +253,10 @@ window.WT = window.WT || {};
         <div class="bar"><i></i></div>
         <label class="auto">
           <span class="auto-txt"></span>
-          <input type="checkbox" class="auto-in" />
+          <span class="auto-right">
+            <span class="auto-state"></span>
+            <input type="checkbox" class="auto-in" />
+          </span>
         </label>
         <select data-act="lang" title="目標語言">
           ${LANGS.map((l) => `<option>${l}</option>`).join('')}
@@ -285,10 +301,11 @@ window.WT = window.WT || {};
     return Math.min(Math.max(min, v), Math.max(min, max));
   }
 
-  // 小球的位置：只保證「整顆小球在畫面內」，被拖到一半跑出螢幕才不會找不回來
+  // 小球的位置：只保證「整顆小球在畫面內」，被拖到一半跑出螢幕才不會找不回來。
+  // 沒拖過的話預設停在左下角（不擋閱讀起點，也不壓在常見的浮動元件上）。
   function chipPos() {
     const { w, h } = viewport();
-    const left = pos.left == null ? w - CHIP_W - 16 : pos.left;
+    const left = pos.left == null ? 16 : pos.left;
     const top = pos.top == null ? h - CHIP_H - 16 : pos.top;
     return {
       left: Math.round(clamp(left, 8, w - CHIP_W - 8)),
@@ -336,6 +353,7 @@ window.WT = window.WT || {};
     el.restore.textContent = WT.t('btnRestore');
     el.lang.title = WT.t('pickLang');
     el.autoTxt.textContent = WT.t('auto');
+    applyAutoState();
     el.collapse.title = WT.t('close');
     // 底部那條「隱藏小球」是唯一的隱藏入口（放這裡才不會像以前一樣手一滑就點到）
     el.hide.textContent = WT.t('hideBall');
@@ -344,6 +362,13 @@ window.WT = window.WT || {};
     el.chip.textContent = WT.t('chipIdle');
     // 只有還沒講過話時才填預設提示；否則換語言會把剛顯示的狀態洗掉
     if (!el.msg.textContent.trim()) el.msg.textContent = WT.t('idle');
+  }
+
+  // 開關旁邊那兩個字：開＝綠「開啟」、關＝灰「關閉」，五種語言都有
+  function applyAutoState() {
+    if (!host || !el.autoState) return;
+    el.autoState.textContent = autoOn ? WT.t('stateOn') : WT.t('stateOff');
+    el.autoState.classList.toggle('on', autoOn);
   }
 
   function ensure() {
@@ -377,7 +402,8 @@ window.WT = window.WT || {};
       hide: shadow.querySelector('[data-act="hideBall"]'),
       lang: shadow.querySelector('[data-act="lang"]'),
       auto: shadow.querySelector('.auto-in'),
-      autoTxt: shadow.querySelector('.auto-txt')
+      autoTxt: shadow.querySelector('.auto-txt'),
+      autoState: shadow.querySelector('.auto-state')
     };
 
     el.lang.value = langOption();
@@ -410,6 +436,7 @@ window.WT = window.WT || {};
       if (e.target === el.auto) {
         autoOn = !!el.auto.checked;
         host.classList.toggle('auto', autoOn);
+        applyAutoState();
         if (typeof handlers.onAutoTranslate === 'function') handlers.onAutoTranslate(autoOn);
         return;
       }
@@ -595,6 +622,7 @@ window.WT = window.WT || {};
       if (!host) return;
       el.auto.checked = autoOn;
       host.classList.toggle('auto', autoOn);
+      applyAutoState();
     },
 
     // 開始／進行中的進度。total 用「批數」算，使用者看到的是「第幾批」。

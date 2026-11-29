@@ -176,13 +176,23 @@ function startStatusPolling() {
 
 // ---------- 自動翻譯開關 ----------
 
+// 開關旁邊的「開啟／關閉」：跟面板一樣，狀態一眼看得出來
+function paintAuto(on) {
+  const el = $('autoState');
+  if (!el) return;
+  el.textContent = on ? '開啟' : '關閉';
+  el.style.color = on ? '#1a9d5a' : '#8a9099';
+}
+
 async function loadAuto() {
   const { autoTranslate } = await chrome.storage.sync.get({ autoTranslate: false });
   $('autoTranslate').checked = !!autoTranslate;
+  paintAuto(!!autoTranslate);
 }
 
 $('autoTranslate').addEventListener('change', async () => {
   const on = $('autoTranslate').checked;
+  paintAuto(on);
   await chrome.storage.sync.set({ autoTranslate: on });
 
   if (!on) {
