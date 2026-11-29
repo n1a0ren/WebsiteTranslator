@@ -1,10 +1,8 @@
 import fs from 'node:fs';
 import vm from 'node:vm';
+import { T, E, makeDocument, computedStyle } from './fake-dom.mjs';
 
-const src = fs.readFileSync('src/content/main.js', 'utf8');
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-
-// 等到條件成立（測試用；避免依賴脆弱的固定延遲）
 async function until(fn, ms = 500) {
   const t = Date.now();
   while (!fn() && Date.now() - t < ms) await wait(2);
@@ -15,18 +13,14 @@ let pass = 0;
 let fail = 0;
 function check(name, ok, extra = '') {
   if (ok) { pass++; console.log('PASS', name); }
-  else { fail++; console.log('FAIL', name, extra); }
+  else { fail++; console.log('FAIL', name, extra ? `→ ${extra}` : ''); }
 }
 
-const el = (text) => ({ textContent: text, isConnected: true });
+const noop = () => {};
 
-function boot({ autoTranslate = true } = {}) {
-  const env = { calls: [], h1: null, onMessage: null, onChanged: null, render: null };
-
-  const document = {
-    get readyState() { return 'complete'; },
-    querySelector(sel) { return sel === 'h1' ? env.h1 : null; }
-  };
+function boot({ autoTranslate = false, targetLang = '繁體中文', body } = {}) {
+  const env = { calls: [], onMessage: null, onChanged: null, failCalls: new Set() };
+  const doc = makeDocument(body);
 
   const chrome = {
     runtime: {
@@ -34,103 +28,162 @@ function boot({ autoTranslate = true } = {}) {
       sendMessage(msg, cb) {
         env.calls.push(msg);
         setTimeout(() => {
-          cb({ ok: true, items: [{ id: '1', text: '【譯】' + msg.items[0].text }] });
+          if (env.failCalls.has(env.calls.length)) {
+            chrome.runtime.lastError = { message: '模擬失敗' };
+            cb(undefined);
+            chrome.runtime.lastError = undefined;
+            return;
+          }
+          cb({
+            ok: true,
+            items: msg.items.map((it) => ({ id: it.id, text: '【譯】' + it.text }))
+          });
         }, 0);
       },
       onMessage: { addListener(fn) { env.onMessage = fn; } }
     },
     storage: {
-      sync: { get(defaults, cb) { cb({ autoTranslate }); } },
+      sync: {
+        get(defaults, cb) { cb({ ...defaults, autoTranslate }); }
+      },
       onChanged: { addListener(fn) { env.onChanged = fn; } }
     }
   };
 
   const sandbox = {
-    document, chrome, console,
+    document: doc,
+    chrome,
+    console,
+    NodeFilter: { SHOW_TEXT: 4 },
+    getComputedStyle: computedStyle,
     setTimeout: (fn, ms) => setTimeout(fn, Math.max(1, Math.round(ms / 100))),
     setInterval: (fn, ms) => setInterval(fn, Math.max(1, Math.round(ms / 100))),
-    location: { href: 'https://example.com/' }
+    location: { href: 'https://example.com/' },
+    WT: { ui: { progress: noop, done: noop, error: noop, hide: noop } }
   };
   sandbox.window = sandbox;
   sandbox.top = sandbox;
   vm.createContext(sandbox);
-  vm.runInContext(src, sandbox);
-  return { env, sandbox };
+  sandbox.__targetLang = targetLang;
+
+  vm.runInContext(fs.readFileSync('src/content/extract.js', 'utf8'), sandbox);
+  vm.runInContext(fs.readFileSync('src/content/main.js', 'utf8'), sandbox);
+  return { env, sandbox, body };
 }
 
 const ask = (env, msg) =>
-  new Promise((resolve) => {
-    const ret = env.onMessage(msg, {}, resolve);
-    if (ret !== true && msg.type === 'WT_TRANSLATE_PAGE') console.log('  (warning: listener 沒回傳 true)');
-  });
+  new Promise((resolve) => env.onMessage(msg, {}, resolve));
 
-// 1. 自動翻譯：開著 + 頁面有 h1
+const page = (...children) => E('body', children);
+
+// 1. 抽取：該翻的留下，不該翻的（程式碼、隱藏、純數字、已經是同語言）全部略過
 {
-  const { env } = boot({ autoTranslate: true });
-  env.h1 = el('Example Domain');
-  await wait(60);
-  check('自動翻譯生效', env.h1.textContent === '【譯】Example Domain', env.h1.textContent);
-  check('自動翻譯只呼叫一次 API', env.calls.length === 1, 'calls=' + env.calls.length);
+  const body = page(
+    E('div', [E('p', [T('Hello world')])]),
+    E('script', [T('var a = 1;')]),
+    E('pre', [T('npm install foo')]),
+    E('div', [T('Hidden text')], { display: 'none' }),
+    E('span', [T('   ')]),
+    E('span', [T('12345')]),
+    E('div', [T('Secret')], { 'aria-hidden': 'true' }),
+    E('p', [T('這是中文')])
+  );
+  const { sandbox } = boot({ body });
+  const items = sandbox.WT.collect(body, { targetLang: '繁體中文' });
+  check('只留下該翻的文字', items.length === 1 && items[0].text === 'Hello world',
+    JSON.stringify(items.map((i) => i.text)));
 }
 
-// 2. 框架在稍後把 h1 換成新節點（原文）→ 應該補翻一次
+// 2. 前後空白要保留（不然相鄰節點會黏在一起）
 {
-  const { env } = boot({ autoTranslate: true });
-  env.h1 = el('Example Domain');
-  const ok1 = await until(() => env.h1.textContent.startsWith('【譯】'));
-  check('先翻好', ok1, env.h1.textContent);
-  env.h1 = el('Example Domain');      // 模擬 React/Vue 重建節點（在 1.5 秒檢查之前）
-  await wait(120);
-  check('重建後自動補翻', env.h1.textContent === '【譯】Example Domain', env.h1.textContent);
+  const body = page(E('p', [T('  Hello  ')]));
+  const { sandbox } = boot({ body });
+  const [item] = sandbox.WT.collect(body, { targetLang: 'en' });
+  check('保留前後空白', item.lead === '  ' && item.trail === '  ' && item.text === 'Hello',
+    JSON.stringify([item.lead, item.trail]));
 }
 
-// 3. 已經翻好的頁面：手動按鈕應回報「已翻譯」
+// 3. 短句要附上下文
 {
-  const { env } = boot({ autoTranslate: false });
-  env.h1 = el('Hello');
-  await ask(env, { type: 'WT_TRANSLATE_PAGE' });
+  const body = page(E('p', [T('Go'), T(' to the site')]));
+  const { sandbox } = boot({ body });
+  const items = sandbox.WT.collect(body, { targetLang: 'en' });
+  const go = items.find((i) => i.text === 'Go');
+  check('短句附上段落上下文', !!go && go.ctx === 'Go to the site', go && go.ctx);
+}
+
+// 4. 分批：20 項一批、1800 字一批
+{
+  const { sandbox } = boot({ body: page() });
+  const many = Array.from({ length: 25 }, (_, i) => ({ text: 'x'.repeat(10), i }));
+  const b1 = sandbox.WT.buildBatches(many);
+  check('每批最多 20 項', b1.length === 2 && b1[0].length === 20 && b1[1].length === 5,
+    b1.map((b) => b.length).join('/'));
+
+  const long = Array.from({ length: 40 }, () => ({ text: 'y'.repeat(100) }));
+  const b2 = sandbox.WT.buildBatches(long);
+  check('每批最多 1800 字', b2.every((b) => b.reduce((n, it) => n + it.text.length, 0) <= 1800),
+    b2.map((b) => b.length).join('/'));
+}
+
+// 5. 整頁翻譯：兩段文字都翻好，且空格沒黏在一起
+{
+  const body = page(E('div', [E('p', [T('Hello'), T(' world')]), E('p', [T('Second line')])]));
+  const { env } = boot({ body });
   const res = await ask(env, { type: 'WT_TRANSLATE_PAGE' });
-  check('重複點擊回報已翻譯', res.ok === true && res.count === 0 && /已經翻譯/.test(res.note), JSON.stringify(res));
+  check('整頁翻譯成功', res.ok === true && res.count === 3, JSON.stringify(res));
+  check('譯文填回畫面', body.textContent === '【譯】Hello 【譯】world【譯】Second line', body.textContent);
+  check('兩批以內只呼叫一次 API', env.calls.length === 1, 'calls=' + env.calls.length);
+
+  const res2 = await ask(env, { type: 'WT_TRANSLATE_PAGE' });
+  check('再按一次回報已翻譯', res2.count === 0 && /已經翻譯/.test(res2.note), JSON.stringify(res2));
+
+  const res3 = await ask(env, { type: 'WT_RESTORE_PAGE' });
+  check('還原回原文', res3.count === 3 && body.textContent === 'Hello worldSecond line', body.textContent);
 }
 
-// 4. 使用者遇到的 bug：記錄還在，但畫面上是新的英文節點
+// 6. 一批失敗不影響其他批
 {
-  const { env } = boot({ autoTranslate: false });
-  env.h1 = el('Hello');
-  await ask(env, { type: 'WT_TRANSLATE_PAGE' });
-  env.h1 = el('Hello');               // 頁面把節點換掉，翻譯被抹除
+  const body = page(E('div', Array.from({ length: 25 }, (_, i) => E('p', [T('Line number ' + i)]))));
+  const { env } = boot({ body });
+  env.failCalls = new Set([1]);
   const res = await ask(env, { type: 'WT_TRANSLATE_PAGE' });
-  check('節點被換掉後手動翻譯不再誤判', res.ok === true && res.count === 1, JSON.stringify(res));
-  check('內容真的翻成中文', env.h1.textContent === '【譯】Hello', env.h1.textContent);
+  check('失敗的批不中斷流程', res.ok === true && res.failed === 20 && res.count === 5, JSON.stringify(res));
+
+  env.failCalls = new Set();
+  const res2 = await ask(env, { type: 'WT_TRANSLATE_PAGE' });
+  check('補跑只翻沒翻到的', res2.count === 20, JSON.stringify(res2));
 }
 
-// 5. 還原
+// 7. 沒東西可翻的頁面
 {
-  const { env } = boot({ autoTranslate: false });
-  env.h1 = el('Hello');
-  await ask(env, { type: 'WT_TRANSLATE_PAGE' });
-  const res = await ask(env, { type: 'WT_RESTORE_PAGE' });
-  check('還原成功', res.ok === true && env.h1.textContent === 'Hello', env.h1.textContent + ' ' + JSON.stringify(res));
-}
-
-// 6. 沒有 h1 的頁面不應炸掉
-{
-  const { env } = boot({ autoTranslate: true });
-  env.h1 = null;
-  await wait(40);
+  const body = page(E('div', []));
+  const { env } = boot({ body });
   const res = await ask(env, { type: 'WT_TRANSLATE_PAGE' });
-  check('沒有 h1 時回報錯誤而非拋出', res.ok === false && /找不到 h1/.test(res.error), JSON.stringify(res));
+  check('沒有文字時回報而非報錯', res.ok === true && res.count === 0, JSON.stringify(res));
 }
 
-// 7. 單頁應用程式換網址（不會重新載入頁面）也要能自動翻
+// 8. 開著自動翻譯：載入就翻，不用開 popup
 {
-  const { env, sandbox } = boot({ autoTranslate: true });
-  env.h1 = el('Home');
-  await until(() => env.h1.textContent.startsWith('【譯】'));
-  sandbox.location.href = 'https://example.com/other';   // 模擬 SPA 換頁
-  env.h1 = el('Other page');
-  const ok = await until(() => env.h1.textContent === '【譯】Other page', 800);
-  check('SPA 換網址後自動翻譯', ok, env.h1.textContent);
+  const body = page(E('p', [T('This page has enough text to be translated automatically on load.')]));
+  const { env } = boot({ body, autoTranslate: true });
+  const ok = await until(() => body.textContent.startsWith('【譯】'), 800);
+  check('自動翻譯生效', ok, body.textContent);
+  check('自動翻譯只跑一次', env.calls.length === 1, 'calls=' + env.calls.length);
+}
+
+// 9. SPA 換網址（頁面不會重新載入）
+{
+  const body = page(E('p', [T('Home page with a reasonably long sentence for the test.')]));
+  const { env, sandbox } = boot({ body, autoTranslate: true });
+  await until(() => body.textContent.startsWith('【譯】'), 800);
+
+  sandbox.location.href = 'https://example.com/other';
+  body.children = [E('p', [T('Other page with a reasonably long sentence for the test.')])];
+  body.children[0].parentElement = body;
+
+  const ok = await until(() => body.textContent.startsWith('【譯】Other page'), 800);
+  check('SPA 換網址後自動翻譯', ok, body.textContent);
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

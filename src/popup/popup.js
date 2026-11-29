@@ -111,14 +111,15 @@ $('autoTranslate').addEventListener('change', async () => {
 
   // 剛打開時，目前這一頁也順便翻一下，才不會看起來像沒反應
   setStatus('已開啟自動翻譯');
+  const WARN = '（注意：之後每開一頁都會呼叫 API，等 M4 快取做好才會省）';
   try {
     const res = await sendToPage({ type: 'WT_TRANSLATE_PAGE' });
-    if (res.ok && res.count) setStatus('已開啟自動翻譯，並翻譯了這一頁');
-    else if (res.ok) setStatus('已開啟自動翻譯（這一頁已經翻過了）');
+    if (res.ok && res.count) setStatus('已開啟自動翻譯，並翻譯了這一頁' + WARN);
+    else if (res.ok) setStatus('已開啟自動翻譯' + WARN);
     else setStatus('已開啟自動翻譯。這一頁沒翻：' + res.error);
   } catch (e) {
     // 在 edge:// 或擴充功能頁上叫不到 content script，這不算錯誤
-    setStatus('已開啟自動翻譯（這一頁無法翻譯，切到一般網頁就會自動翻）');
+    setStatus('已開啟自動翻譯（這一頁無法翻譯，切到一般網頁就會自動翻）' + WARN);
   }
 });
 

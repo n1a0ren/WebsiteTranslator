@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "AI 網頁翻譯",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "用 LLM 把網頁文字翻成你的語言，可還原。",
   "permissions": ["storage"],
   "host_permissions": ["<all_urls>"],
@@ -15,7 +15,7 @@
   "content_scripts": [
     {
       "matches": ["<all_urls>"],
-      "js": ["src/content/main.js"],
+      "js": ["src/content/extract.js", "src/content/ui.js", "src/content/main.js"],
       "run_at": "document_idle"
     }
   ]

@@ -1,26 +1,36 @@
 // content script：活在網頁裡面，負責「找文字」和「把翻譯填回去」。
 // 它不能直接呼叫 API（會被頁面的 CSP / CORS 擋），只能傳訊息請背景程式去抓。
+// 依賴：extract.js（WT.collect / WT.buildBatches）、ui.js（WT.ui），都要在 manifest 裡排在前面。
 if (window.top === window) {
-  // el -> { original, text }。用元素本身當 key，還原時才知道要還給誰。
+  const WT = window.WT || {};
+  const ui = WT.ui || { progress() {}, done() {}, error() {}, hide() {} };
+
+  // 文字節點 -> { original, text }
+  //   original = 翻譯前的完整內容（含前後空白），還原時原封不動放回去
+  //   text     = 我們填進去的內容，用來判斷「畫面上現在是不是我們的譯文」
   const translated = new Map();
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  let autoEnabled = false;
 
-  const heading = () => document.querySelector('h1');
-  const recordOf = (el) => (el ? translated.get(el) : undefined);
+  let settings = { autoTranslate: false, targetLang: '繁體中文' };
+  let running = false;
+  let pending = false;      // 翻譯到一半又被要求翻一次，先排隊
+  let lastUrl = location.href;
 
-  // 判斷「已經翻譯過」不能只看紀錄，還要看畫面上真的還是我們的譯文。
-  // 有些網站（React / Vue 之類）會在稍後重建節點，把我們填的內容蓋掉，
+  // 只有「紀錄還在、節點還活著、畫面顯示的還是我們的譯文」才算真的翻譯過。
+  // 很多網站（React / Vue）會在載入後重建節點，把我們填的內容蓋掉，
   // 這時紀錄還在、畫面卻是原文——只看紀錄就會永遠卡在「已翻譯」。
-  function alreadyTranslated(el) {
-    const rec = recordOf(el);
-    return !!rec && el.isConnected && el.textContent === rec.text;
+  function translatedNodes() {
+    const set = new Set();
+    for (const [node, rec] of translated) {
+      if (node.isConnected && node.nodeValue === rec.text) set.add(node);
+    }
+    return set;
   }
 
-  // 清掉已經被頁面移除的節點，避免紀錄無限長大
+  // 節點被頁面丟掉之後，紀錄也該跟著清掉，不然會一直累積
   function prune() {
-    for (const el of [...translated.keys()]) {
-      if (!el.isConnected) translated.delete(el);
+    for (const node of [...translated.keys()]) {
+      if (!node.isConnected) translated.delete(node);
     }
   }
 
@@ -34,78 +44,130 @@ if (window.top === window) {
     });
   }
 
-  // checkpoint B：先只處理第一個 h1，確認「訊息 → 翻譯 → 回填」這條路是通的
-  async function translatePage() {
-    prune();
+  // 把一批一批送出去、翻譯、填回畫面。
+  // 一批失敗不會拖垮其他批：記下來、繼續跑下一批，最後再回報。
+  async function runBatches(items) {
+    const batches = WT.buildBatches(items);
+    let ok = 0;
+    let failed = 0;
+    let firstError = '';
 
-    const el = heading();
-    if (!el) return { ok: false, error: '這一頁找不到 h1' };
-    if (alreadyTranslated(el)) {
-      return { ok: true, count: 0, note: '這一頁已經翻譯過了（若畫面沒變，按「還原」再翻譯一次）' };
+    for (let i = 0; i < batches.length; i++) {
+      const batch = batches[i];
+      try {
+        const res = await askBackground(
+          batch.map((it, j) => (it.ctx
+            ? { id: String(j), text: it.text, ctx: it.ctx }
+            : { id: String(j), text: it.text }))
+        );
+        if (!res) throw new Error('背景程式沒有回應');
+        if (!res.ok) throw new Error(res.error || '翻譯失敗');
+
+        for (const got of res.items) {
+          const it = batch[Number(got.id)];
+          if (!it || !got.text) continue;
+          const value = it.lead + got.text + it.trail;
+          translated.set(it.node, { original: it.node.nodeValue, text: value });
+          it.node.nodeValue = value;
+          ok++;
+        }
+      } catch (e) {
+        failed += batch.length;
+        if (!firstError) firstError = e.message;
+        console.warn('[WT] 這一批失敗：', e.message);
+      }
+      ui.progress(i + 1, batches.length);
     }
 
-    const text = el.textContent.trim();
-    if (!text) return { ok: false, error: 'h1 是空的，沒有東西可翻' };
+    return { ok, failed, firstError };
+  }
 
-    const res = await askBackground([{ id: '1', text }]);
-    if (!res) throw new Error('背景程式沒有回應');
-    if (!res.ok) throw new Error(res.error || '翻譯失敗');
+  async function translatePage() {
+    if (!document.body) return { ok: false, error: '這一頁還沒有內容，稍後再試' };
 
-    const got = res.items.find((it) => it.id === '1');
-    if (!got || !got.text) throw new Error('模型沒有回傳這一段的翻譯');
+    // 例如翻到一半使用者按了下一個頁面（SPA 換網址）：
+    // 直接拒絕會讓新頁面永遠沒被翻，所以排隊，等這一輪結束再跑一次。
+    if (running) {
+      pending = true;
+      return { ok: false, error: '正在翻譯中，請稍候', queued: true };
+    }
 
-    translated.set(el, { original: el.textContent, text: got.text });
-    el.textContent = got.text;
-    return { ok: true, count: 1 };
+    running = true;
+    try {
+      prune();
+      const already = translatedNodes();
+      const items = WT.collect(document.body, { targetLang: settings.targetLang, already });
+
+      if (!items.length) {
+        return {
+          ok: true,
+          count: 0,
+          note: already.size ? '這一頁已經翻譯過了' : '沒有找到可翻譯的文字'
+        };
+      }
+
+      ui.progress(0, 1);
+      const first = await runBatches(items);
+
+      // 有些網站在載入後會整個重繪，把翻譯蓋掉。這裡只補「少量漏掉的」；
+      // 若幾乎整頁都被重繪（代表補也補不完），就放棄——避免同一頁花兩倍錢。
+      await sleep(1200);
+      let second = { ok: 0, failed: 0 };
+      const left = WT.collect(document.body, {
+        targetLang: settings.targetLang,
+        already: translatedNodes()
+      });
+      if (left.length && left.length * 4 <= items.length) {
+        ui.progress(0, 1);
+        second = await runBatches(left);
+      } else if (left.length) {
+        console.warn(`[WT] 頁面在翻譯後重繪了 ${left.length} 段，放棄補譯（會花兩倍錢）`);
+      }
+
+      const ok = first.ok + second.ok;
+      const failed = first.failed + second.failed;
+      if (!ok && failed) return { ok: false, error: first.firstError || '翻譯失敗' };
+
+      ui.done(`已翻譯 ${ok} 段` + (failed ? `，${failed} 段失敗` : ''));
+      return { ok: true, count: ok, failed };
+    } finally {
+      running = false;
+      if (pending) {
+        pending = false;
+        setTimeout(() => translatePage().catch(() => {}), 0);
+      }
+    }
   }
 
   function restorePage() {
     let count = 0;
-    for (const [el, rec] of translated) {
-      if (!el.isConnected) continue;
-      el.textContent = rec.original;
+    for (const [node, rec] of translated) {
+      if (!node.isConnected) continue;
+      node.nodeValue = rec.original;
       count++;
     }
     translated.clear();
+    ui.hide();
     return { ok: true, count };
   }
 
-  // 自動模式：等頁面真的畫出來再翻，並在被蓋掉時補翻一次
+  // 自動模式：等頁面真的畫出東西再翻（有些網站是載入後才用 JS 生內容）
   async function autoTranslate() {
-    // 有些網站的 h1 是載入後才用 JS 生成的，等它出現（最多約 3 秒）
+    if (!settings.autoTranslate) return;
+
     for (let i = 0; i < 10; i++) {
-      const el = heading();
-      if (el && el.textContent.trim()) break;
+      const text = document.body ? (document.body.textContent || '').trim() : '';
+      if (text.length > 50) break;
       await sleep(300);
     }
 
-    const el = heading();
-    if (!el) {
-      console.warn('[WT] 自動翻譯：等不到 h1，放棄');
-      return;
-    }
-    if (alreadyTranslated(el)) return;
-
     try {
       const r = await translatePage();
-      if (!r.ok) return console.warn('[WT] 自動翻譯失敗：', r.error);
+      if (r.queued) return;
+      if (!r.ok) console.warn('[WT] 自動翻譯：', r.error);
+      else if (r.count === 0) console.warn('[WT] 自動翻譯：', r.note);
     } catch (e) {
-      return console.warn('[WT] 自動翻譯失敗：', e.message);
-    }
-
-    // 翻譯完 1.5 秒後再看一眼：如果頁面把節點重建了，補翻一次就好。
-    // 只補一次是刻意的，避免跟會不停重繪的網站互相打架。
-    await sleep(1500);
-    const now = heading();
-    if (!now) return;
-    if (alreadyTranslated(now)) return;
-    if (!now.textContent.trim()) return;
-
-    try {
-      await translatePage();
-      console.warn('[WT] 頁面稍後重建了 h1，已補翻一次');
-    } catch (e) {
-      console.warn('[WT] 補翻失敗：', e.message);
+      console.warn('[WT] 自動翻譯失敗：', e.message);
     }
   }
 
@@ -122,28 +184,29 @@ if (window.top === window) {
     }
   });
 
-  // popup 切換開關時，這裡不用重新載入頁面也能知道最新狀態。
-  // 注意：只在「之後載入的頁面」生效，不會回頭翻其他已開啟的分頁。
+  // popup 切換開關、改目標語言時，這裡不用重新載入頁面也能知道
   chrome.storage.onChanged.addListener((changes, area) => {
-    if (area === 'sync' && changes.autoTranslate) {
-      autoEnabled = !!changes.autoTranslate.newValue;
-    }
+    if (area !== 'sync') return;
+    if (changes.autoTranslate) settings.autoTranslate = !!changes.autoTranslate.newValue;
+    if (changes.targetLang) settings.targetLang = changes.targetLang.newValue || '繁體中文';
   });
 
   // 單頁應用程式（YouTube、X、GitHub…）換頁時不會重新載入頁面，
   // content script 也不會重跑，所以這裡自己盯著網址變化。
   // 輪詢很土，但比攔截 history API 不容易壞。
-  let lastUrl = location.href;
   setInterval(() => {
     if (location.href === lastUrl) return;
     lastUrl = location.href;
-    if (autoEnabled) autoTranslate();
+    if (settings.autoTranslate) autoTranslate();
   }, 1000);
 
   // 頁面載入時讀一次設定：開著就自己翻，不用開 popup
-  // 注意參數不要也叫 autoTranslate，會把上面的函式名稱蓋掉（這裡踩過一次）
-  chrome.storage.sync.get({ autoTranslate: false }, (settings) => {
-    autoEnabled = !!settings.autoTranslate;
-    if (autoEnabled) autoTranslate();
+  // 注意回呼參數不要也叫 autoTranslate，會把上面的函式名稱蓋掉（這裡踩過一次）
+  chrome.storage.sync.get({ autoTranslate: false, targetLang: '繁體中文' }, (s) => {
+    settings = {
+      autoTranslate: !!s.autoTranslate,
+      targetLang: s.targetLang || '繁體中文'
+    };
+    if (settings.autoTranslate) autoTranslate();
   });
 }
