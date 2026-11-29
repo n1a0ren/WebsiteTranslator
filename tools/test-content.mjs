@@ -433,7 +433,8 @@ const page = (...children) => E('body', children);
 
   const before = env.calls.length;
   env.mutate();
-  await until(() => env.calls.length > before, 500);
+  // 等「填回畫面」而不是等「送出請求」：送出不代表回應已經處理完
+  await until(() => p.textContent.includes('【譯】'), 500);
   check('新長出來的內容會自動翻', env.calls.length === before + 1, 'calls=' + env.calls.length);
   check('新內容有填回畫面', p.textContent.includes('【譯】Second paragraph'), p.textContent);
 }
