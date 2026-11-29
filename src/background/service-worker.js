@@ -124,6 +124,23 @@ function abortTab(tabId) {
   return n;
 }
 
+// ── 快取 ───────────────────────────────────────────────
+// 同一段文字 + 同一個模型 + 同一個目標語言 → 同一份譯文，不必再花錢。
+// 改了提示詞或換模型都可能得到不同結果，所以把「版本號 + 模型 + 語言」也串進 key。
+// 只存譯文（字串），key 是 sha256：storage.local 的 key 有長度限制，原文不能直接當 key。
+const CACHE_VERSION = 1;
+const CACHE_PREFIX = 'wt:';
+
+async function sha256Hex(text) {
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function cacheKey(s, text) {
+  return sha256Hex(`${CACHE_VERSION}|${s.model}|${s.targetLang}|${text}`)
+    .then((h) => CACHE_PREFIX + h);
+}
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === 'WT_TEST') {
     (async () => {
@@ -147,19 +164,58 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       try {
         const items = Array.isArray(msg.items) ? msg.items : [];
         if (!items.length) {
-          sendResponse({ ok: true, items: [] });
+          sendResponse({ ok: true, items: [], cached: 0 });
           return;
         }
-        const s = await getSettings();
-        const map = await translateItems(items, s.targetLang, controller.signal);
 
-        // 逐項比對回傳結果：模型漏掉的項目就沿用原文，不要讓它變成空白
+        const s = await getSettings();
+
+        // 先問快取：這一批裡有幾段以前翻過？翻過的就不要再送 API 了
+        const keys = await Promise.all(items.map((it) => cacheKey(s, it.text)));
+        const stored = await chrome.storage.local.get(keys);
+
+        const result = new Array(items.length).fill(null);
+        const misses = [];
+        const missAt = [];
+        items.forEach((it, i) => {
+          const hit = stored[keys[i]];
+          if (typeof hit === 'string') {
+            result[i] = hit;
+          } else {
+            misses.push({ id: String(it.id), text: it.text, ...(it.ctx ? { ctx: it.ctx } : {}) });
+            missAt.push(i);
+          }
+        });
+
+        if (misses.length) {
+          const map = await translateItems(misses, s.targetLang, controller.signal);
+
+          const toSave = {};
+          misses.forEach((m, j) => {
+            const text = map.get(String(m.id));
+            // 模型漏項就沿用原文，而且「不寫快取」——下次還有機會翻對
+            if (typeof text !== 'string' || !text) return;
+            result[missAt[j]] = text;
+            toSave[keys[missAt[j]]] = text;
+          });
+
+          if (Object.keys(toSave).length) {
+            try {
+              await chrome.storage.local.set(toSave);
+            } catch (e) {
+              // 寫不進去（例如超過配額）也不能害翻譯失敗，只是下次要重翻
+              console.warn('[WT] 寫入快取失敗：', e.message);
+            }
+          }
+        }
+
         sendResponse({
           ok: true,
-          items: items.map((it) => ({
+          items: items.map((it, i) => ({
             id: String(it.id),
-            text: map.get(String(it.id)) || it.text
-          }))
+            text: result[i] || it.text
+          })),
+          cached: items.length - misses.length
         });
       } catch (e) {
         const aborted = e.name === 'AbortError';
@@ -174,5 +230,34 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   // 使用者按停止／還原：把這個分頁還在飛的請求真的砍掉，別再燒 token
   if (msg.type === 'WT_ABORT') {
     sendResponse({ ok: true, aborted: abortTab(sender.tab ? sender.tab.id : null) });
+  }
+
+  // 清空快取（popup 的「清除快取」按鈕）
+  if (msg.type === 'WT_CACHE_CLEAR') {
+    (async () => {
+      try {
+        const all = await chrome.storage.local.get(null);
+        const keys = Object.keys(all).filter((k) => k.startsWith(CACHE_PREFIX));
+        if (keys.length) await chrome.storage.local.remove(keys);
+        sendResponse({ ok: true, removed: keys.length });
+      } catch (e) {
+        sendResponse({ ok: false, error: e.message });
+      }
+    })();
+    return true;
+  }
+
+  // 快取有幾筆（popup 顯示用）
+  if (msg.type === 'WT_CACHE_STATS') {
+    (async () => {
+      try {
+        const all = await chrome.storage.local.get(null);
+        const n = Object.keys(all).filter((k) => k.startsWith(CACHE_PREFIX)).length;
+        sendResponse({ ok: true, count: n });
+      } catch (e) {
+        sendResponse({ ok: false, error: e.message });
+      }
+    })();
+    return true;
   }
 });

@@ -76,7 +76,9 @@ $('translate').addEventListener('click', async () => {
     const res = await sendToPage({ type: 'WT_TRANSLATE_PAGE' });
     if (res.cancelled) setStatus('已停止翻譯');
     else if (res.ok) {
-      setStatus(res.count ? `完成：翻譯了 ${res.count} 段` : (res.note || '沒有需要翻譯的內容'));
+      const hit = res.cached ? `（${res.cached} 段來自快取，沒花錢）` : '';
+      setStatus(res.count ? `完成：翻譯了 ${res.count} 段${hit}` : (res.note || '沒有需要翻譯的內容'));
+      loadCacheInfo();
     } else {
       setStatus('失敗：' + res.error);
     }
@@ -177,8 +179,33 @@ $('autoTranslate').addEventListener('change', async () => {
   }
 });
 
+// ---------- 快取 ----------
+
+async function loadCacheInfo() {
+  try {
+    const res = await chrome.runtime.sendMessage({ type: 'WT_CACHE_STATS' });
+    if (res && res.ok) {
+      $('cacheInfo').textContent = res.count
+        ? `快取 ${res.count} 段譯文（同樣的內容不會再花錢）`
+        : '快取是空的';
+    }
+  } catch (e) {
+    $('cacheInfo').textContent = '';
+  }
+}
+
+$('clearCache').addEventListener('click', async () => {
+  try {
+    const res = await chrome.runtime.sendMessage({ type: 'WT_CACHE_CLEAR' });
+    $('cacheInfo').textContent = res && res.ok ? `已清除 ${res.removed} 筆快取` : '清除失敗';
+  } catch (e) {
+    $('cacheInfo').textContent = '清除失敗：' + e.message;
+  }
+});
+
 load();
 loadAuto();
+loadCacheInfo();
 
 // 打開 popup 時問一次：如果這一頁還在翻譯，就顯示目前進度
 startStatusPolling();

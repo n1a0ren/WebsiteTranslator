@@ -25,6 +25,7 @@
     .switch input:checked { background: #2b7de9; }
     .switch input:checked::after { left: 18px; }
     #status { margin-top: 10px; min-height: 18px; color: #555; white-space: pre-wrap; }
+    .hint { color: #777; font-size: 12px; margin-top: 6px; }
   </style>
 </head>
 <body>
@@ -67,6 +68,13 @@
   </div>
 
   <div id="status"></div>
+
+  <hr />
+
+  <div class="row">
+    <button id="clearCache">清除快取</button>
+  </div>
+  <div id="cacheInfo" class="hint"></div>
 
   <script src="popup.js"></script>
 </body>

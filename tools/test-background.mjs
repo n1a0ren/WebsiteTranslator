@@ -1,0 +1,215 @@
+// background（service worker）的測試：這裡驗的是「快取有沒有真的省到 API 呼叫」。
+// 做法：在 Node 的 vm 裡跑真正的 service-worker.js，只把 chrome、fetch 換成假的。
+import fs from 'node:fs';
+import vm from 'node:vm';
+
+let pass = 0;
+let fail = 0;
+function check(name, ok, extra = '') {
+  if (ok) { pass++; console.log('PASS', name); }
+  else { fail++; console.log('FAIL', name, extra ? `→ ${extra}` : ''); }
+}
+
+// 假的 chrome.storage：MV3 的 API 回傳 Promise，所以這裡也回傳 Promise
+function makeStorage(initial = {}) {
+  const map = new Map(Object.entries(initial));
+  return {
+    get(keys) {
+      const out = {};
+      if (keys === null || keys === undefined) {
+        for (const [k, v] of map) out[k] = v;
+      } else if (typeof keys === 'string') {
+        if (map.has(keys)) out[keys] = map.get(keys);
+      } else if (Array.isArray(keys)) {
+        for (const k of keys) if (map.has(k)) out[k] = map.get(k);
+      } else {
+        for (const [k, d] of Object.entries(keys)) out[k] = map.has(k) ? map.get(k) : d;
+      }
+      return Promise.resolve(out);
+    },
+    set(obj) { for (const [k, v] of Object.entries(obj)) map.set(k, v); return Promise.resolve(); },
+    remove(keys) { for (const k of [].concat(keys)) map.delete(k); return Promise.resolve(); },
+    clear() { map.clear(); return Promise.resolve(); },
+    _map: map
+  };
+}
+
+const MARKER = '待翻譯內容：\n';
+
+function boot({ model = 'deepseek-chat', targetLang = '繁體中文', failTexts = new Set(), hangTexts = new Set() } = {}) {
+  const env = { fetches: 0, onMessage: null, failTexts, hangTexts };
+  env.local = makeStorage({ apiKey: 'sk-test' });
+  env.sync = makeStorage({ baseURL: 'https://api.test/v1', model, targetLang });
+
+  const chrome = {
+    runtime: { onMessage: { addListener(fn) { env.onMessage = fn; } } },
+    storage: { sync: env.sync, local: env.local }
+  };
+
+  const sandbox = {
+    chrome,
+    console,
+    crypto,
+    TextEncoder,
+    AbortController,
+    setTimeout,
+    clearTimeout,
+    fetch: async (url, opts) => {
+      env.fetches++;
+      const body = JSON.parse(opts.body);
+      const user = body.messages[body.messages.length - 1].content;
+      const items = JSON.parse(user.slice(user.indexOf(MARKER) + MARKER.length));
+
+      // 模擬「一直不回來的請求」：只能靠 abort 結束，用來測停止功能
+      if (items.some((it) => env.hangTexts.has(it.text))) {
+        return new Promise((_, reject) => {
+          opts.signal.addEventListener('abort', () => {
+            const e = new Error('aborted');
+            e.name = 'AbortError';
+            reject(e);
+          });
+        });
+      }
+
+      const out = items
+        .filter((it) => !env.failTexts.has(it.text))
+        .map((it) => ({ id: it.id, text: '【譯】' + it.text }));
+      return {
+        ok: true,
+        json: async () => ({ choices: [{ message: { content: JSON.stringify({ items: out }) } }] })
+      };
+    }
+  };
+
+  vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync('src/background/service-worker.js', 'utf8'), sandbox);
+  return env;
+}
+
+const ask = (env, msg, sender = { tab: { id: 1 } }) =>
+  new Promise((resolve) => env.onMessage(msg, sender, resolve));
+
+const translate = (env, texts) =>
+  ask(env, {
+    type: 'WT_TRANSLATE',
+    items: texts.map((text, i) => ({ id: String(i), text }))
+  });
+
+// 1. 第一次翻：真的打 API，並把結果寫進快取
+{
+  const env = boot();
+  const res = await translate(env, ['Hello world', 'Second line']);
+  check('第一次翻譯會呼叫 API', env.fetches === 1, 'fetches=' + env.fetches);
+  check('第一次翻譯 cached = 0', res.ok && res.cached === 0, JSON.stringify(res));
+  check('回傳譯文正確', res.items[0].text === '【譯】Hello world', JSON.stringify(res.items));
+}
+
+// 2. 同樣的內容再翻一次：一次 API 都不打
+{
+  const env = boot();
+  await translate(env, ['Hello world', 'Second line']);
+  const before = env.fetches;
+  const res = await translate(env, ['Hello world', 'Second line']);
+
+  check('第二次翻譯不再呼叫 API', env.fetches === before, `fetches ${before} → ${env.fetches}`);
+  check('第二次全部來自快取', res.ok && res.cached === 2, JSON.stringify(res));
+  check('快取回來的譯文一樣', res.items[1].text === '【譯】Second line', JSON.stringify(res.items));
+}
+
+// 3. 同一頁只改一段：只有那一段會打 API
+{
+  const env = boot();
+  await translate(env, ['Hello world', 'Second line']);
+  const before = env.fetches;
+  const res = await translate(env, ['Hello world', 'Brand new sentence']);
+
+  check('只送沒快取的那一段', env.fetches === before + 1, 'fetches=' + env.fetches);
+  check('部分命中回報 1', res.ok && res.cached === 1, JSON.stringify(res));
+}
+
+// 4. 換目標語言 = 不同結果，不能共用快取
+{
+  const env = boot();
+  await translate(env, ['Hello world']);
+  env.sync._map.set('targetLang', '日本語');
+  const before = env.fetches;
+  const res = await translate(env, ['Hello world']);
+
+  check('換語言要重新翻譯', env.fetches === before + 1, 'fetches=' + env.fetches);
+  check('換語言 cached = 0', res.cached === 0, JSON.stringify(res));
+}
+
+// 5. 換模型也一樣
+{
+  const env = boot();
+  await translate(env, ['Hello world']);
+  env.sync._map.set('model', 'another-model');
+  const before = env.fetches;
+  await translate(env, ['Hello world']);
+  check('換模型要重新翻譯', env.fetches === before + 1, 'fetches=' + env.fetches);
+}
+
+// 6. 模型漏項：沿用原文，而且不寫快取（下次還有機會翻對）
+{
+  const env = boot({ failTexts: new Set(['Broken line']) });
+  const res = await translate(env, ['Broken line']);
+
+  check('漏項沿用原文', res.ok && res.items[0].text === 'Broken line', JSON.stringify(res.items));
+  check('漏項不寫快取', ![...env.local._map.keys()].some((k) => k.startsWith('wt:')),
+    String([...env.local._map.keys()]));
+
+  const before = env.fetches;
+  await translate(env, ['Broken line']);
+  check('漏項下次仍會重試', env.fetches === before + 1, 'fetches=' + env.fetches);
+}
+
+// 7. 快取 key 是雜湊，不會把原文塞進 storage 的 key
+{
+  const env = boot();
+  await translate(env, ['Hello world']);
+  const keys = [...env.local._map.keys()].filter((k) => k.startsWith('wt:'));
+  check('快取 key 是 sha256', keys.length === 1 && /^wt:[0-9a-f]{64}$/.test(keys[0]), keys[0]);
+}
+
+// 8. 清除快取 + 統計
+{
+  const env = boot();
+  await translate(env, ['A line', 'B line']);
+
+  const stats = await ask(env, { type: 'WT_CACHE_STATS' });
+  check('統計快取筆數', stats.ok && stats.count === 2, JSON.stringify(stats));
+
+  const cleared = await ask(env, { type: 'WT_CACHE_CLEAR' });
+  check('清除快取回報筆數', cleared.ok && cleared.removed === 2, JSON.stringify(cleared));
+
+  const before = env.fetches;
+  await translate(env, ['A line', 'B line']);
+  check('清掉後會重新打 API', env.fetches === before + 1, 'fetches=' + env.fetches);
+  check('清除不會誤刪 API Key', env.local._map.get('apiKey') === 'sk-test',
+    String(env.local._map.get('apiKey')));
+}
+
+// 9. 沒有 API Key 時要明確報錯，不要靜靜失敗
+{
+  const env = boot();
+  env.local._map.delete('apiKey');
+  const res = await translate(env, ['Hello world']);
+  check('沒金鑰要報錯', res.ok === false && /API Key/.test(res.error), JSON.stringify(res));
+}
+
+// 10. 停止：砍掉還在飛的請求，回報「已取消」，而且不寫快取
+{
+  const env = boot({ hangTexts: new Set(['Slow line']) });
+  const p = translate(env, ['Slow line']);
+  await new Promise((r) => setTimeout(r, 10));
+  const aborted = await ask(env, { type: 'WT_ABORT' });
+  const res = await p;
+
+  check('停止會砍掉請求', aborted.ok === true && aborted.aborted === 1, JSON.stringify(aborted));
+  check('停止後回報已取消', res.ok === false && res.error === '已取消', JSON.stringify(res));
+  check('取消的內容不寫快取', ![...env.local._map.keys()].some((k) => k.startsWith('wt:')),
+    String([...env.local._map.keys()]));
+}
+
+console.log(`\n${pass} passed, ${fail} failed`);
+process.exit(fail ? 1 : 0);

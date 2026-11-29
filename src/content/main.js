@@ -73,7 +73,7 @@ if (window.top === window) {
     const res = await askBackground(buildRequest(batch));
     if (!res) throw new Error('背景程式沒有回應');
     if (!res.ok) throw new Error(res.error || '翻譯失敗');
-    return res.items;
+    return res;   // { items, cached }
   }
 
   async function requestBatchWithRetry(batch) {
@@ -110,6 +110,7 @@ if (window.top === window) {
 
     let next = 0;          // 下一個還沒人認領的批次編號
     let ok = 0;
+    let cached = 0;        // 這一批有幾段是直接從快取拿的（沒花錢）
     let failed = 0;
     let firstError = '';
 
@@ -122,8 +123,9 @@ if (window.top === window) {
         try {
           const got = await requestBatchWithRetry(batch);
           if (aborted) return;   // 等回應期間被取消：結果丟掉，不要填回畫面
+          cached += got.cached || 0;
 
-          for (const item of got) {
+          for (const item of got.items) {
             const it = batch[Number(item.id)];
             if (!it || !item.text) continue;
             const value = it.lead + item.text + it.trail;
@@ -146,7 +148,7 @@ if (window.top === window) {
     const workers = Math.min(CONCURRENCY, batches.length);
     await Promise.all(Array.from({ length: workers }, () => worker()));
 
-    return { ok, failed, firstError, cancelled: aborted };
+    return { ok, cached, failed, firstError, cancelled: aborted };
   }
 
   async function translatePage() {
@@ -185,7 +187,7 @@ if (window.top === window) {
       if (aborted) {
         return { ok: true, count: first.ok, cancelled: true, note: '已停止' };
       }
-      let second = { ok: 0, failed: 0, cancelled: false };
+      let second = { ok: 0, cached: 0, failed: 0, cancelled: false };
       const left = WT.collect(document.body, {
         targetLang: settings.targetLang,
         already: translatedNodes()
@@ -201,11 +203,14 @@ if (window.top === window) {
       }
 
       const ok = first.ok + second.ok;
+      const cached = first.cached + second.cached;
       const failed = first.failed + second.failed;
       if (!ok && failed) return { ok: false, error: first.firstError || '翻譯失敗' };
 
-      ui.done(`已翻譯 ${ok} 段` + (failed ? `，${failed} 段失敗` : ''));
-      return { ok: true, count: ok, failed };
+      // 快取率是這個專案最重要的省錢指標，直接顯示給使用者看
+      const cacheNote = cached ? `，${cached} 段來自快取` : '';
+      ui.done(`已翻譯 ${ok} 段${cacheNote}` + (failed ? `，${failed} 段失敗` : ''));
+      return { ok: true, count: ok, cached, failed };
     } finally {
       running = false;
       if (pending) {

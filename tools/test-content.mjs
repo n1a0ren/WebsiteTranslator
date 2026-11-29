@@ -49,7 +49,8 @@ function boot({ autoTranslate = false, targetLang = '繁體中文', body } = {})
           }
           cb({
             ok: true,
-            items: msg.items.map((it) => ({ id: it.id, text: '【譯】' + it.text }))
+            items: msg.items.map((it) => ({ id: it.id, text: '【譯】' + it.text })),
+            cached: env.allCached ? msg.items.length : 0
           });
         }, delay);
       },
@@ -288,6 +289,15 @@ const page = (...children) => E('body', children);
   const { env } = boot({ body });
   const stopped = await ask(env, { type: 'WT_STOP_PAGE' });
   check('閒置時按停止安全', stopped.ok === true && stopped.wasRunning === false, JSON.stringify(stopped));
+}
+
+// 15. 快取命中：background 說有幾段是快取的，content 要把它算進結果回報
+{
+  const body = page(E('p', [T('Cached line one')]), E('p', [T('Cached line two')]));
+  const { env } = boot({ body });
+  env.allCached = true;
+  const res = await ask(env, { type: 'WT_TRANSLATE_PAGE' });
+  check('回報快取段數', res.ok === true && res.cached === 2 && res.count === 2, JSON.stringify(res));
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);
