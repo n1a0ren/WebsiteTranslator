@@ -73,7 +73,8 @@ $('translate').addEventListener('click', async () => {
   setStatus('翻譯中…（翻譯在網頁裡進行，關掉這個面板也不會中斷）');
   try {
     const res = await sendToPage({ type: 'WT_TRANSLATE_PAGE' });
-    if (res.ok) {
+    if (res.cancelled) setStatus('已停止翻譯');
+    else if (res.ok) {
       setStatus(res.count ? `完成：翻譯了 ${res.count} 段` : (res.note || '沒有需要翻譯的內容'));
     } else {
       setStatus('失敗：' + res.error);

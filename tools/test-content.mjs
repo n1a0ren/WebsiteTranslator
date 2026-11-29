@@ -19,7 +19,7 @@ function check(name, ok, extra = '') {
 const noop = () => {};
 
 function boot({ autoTranslate = false, targetLang = '繁體中文', body } = {}) {
-  const env = { calls: [], onMessage: null, onChanged: null, failCalls: new Set() };
+  const env = { calls: [], onMessage: null, onChanged: null, failCalls: new Set(), slowCalls: new Set() };
   const doc = makeDocument(body);
 
   const chrome = {
@@ -27,6 +27,7 @@ function boot({ autoTranslate = false, targetLang = '繁體中文', body } = {})
       lastError: undefined,
       sendMessage(msg, cb) {
         env.calls.push(msg);
+        const delay = env.slowCalls.has(env.calls.length) ? 60 : 0;
         setTimeout(() => {
           if (env.failCalls.has(env.calls.length)) {
             chrome.runtime.lastError = { message: '模擬失敗' };
@@ -38,7 +39,7 @@ function boot({ autoTranslate = false, targetLang = '繁體中文', body } = {})
             ok: true,
             items: msg.items.map((it) => ({ id: it.id, text: '【譯】' + it.text }))
           });
-        }, 0);
+        }, delay);
       },
       onMessage: { addListener(fn) { env.onMessage = fn; } }
     },
@@ -155,7 +156,29 @@ const page = (...children) => E('body', children);
   check('補跑只翻沒翻到的', res2.count === 20, JSON.stringify(res2));
 }
 
-// 7. 沒東西可翻的頁面
+// 7. 翻譯到一半按「還原」：後面的批次要立刻停手，不能翻回來
+{
+  const body = page(E('div', Array.from({ length: 25 }, (_, i) => E('p', [T('Line number ' + i)]))));
+  const { env } = boot({ body });
+  env.slowCalls = new Set([2]);          // 第二批要等 60ms 才回來，製造「翻譯中」的窗口
+  const p = ask(env, { type: 'WT_TRANSLATE_PAGE' });
+  await until(() => env.calls.length >= 2, 500);
+
+  const restored = await ask(env, { type: 'WT_RESTORE_PAGE' });
+  const res = await p;
+  await wait(120);
+
+  check('還原當下把已翻好的段落還原', restored.count === 20, JSON.stringify(restored));
+  check('還原會中止後續批次', env.calls.length === 2, 'calls=' + env.calls.length);
+  check('取消後畫面沒有殘留譯文', !body.textContent.includes('【譯】'), body.textContent.slice(0, 60));
+  check('翻譯回報已停止', res.ok === true && res.cancelled === true, JSON.stringify(res));
+
+  env.slowCalls = new Set();
+  const again = await ask(env, { type: 'WT_TRANSLATE_PAGE' });
+  check('取消後可以重新翻譯', again.ok === true && again.count === 25, JSON.stringify(again));
+}
+
+// 8. 沒東西可翻的頁面
 {
   const body = page(E('div', []));
   const { env } = boot({ body });

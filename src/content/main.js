@@ -14,6 +14,7 @@ if (window.top === window) {
   let settings = { autoTranslate: false, targetLang: '繁體中文' };
   let running = false;
   let pending = false;      // 翻譯到一半又被要求翻一次，先排隊
+  let aborted = false;      // 使用者按了「還原」：剩下的批次全部不要了
   let lastUrl = location.href;
 
   // 只有「紀錄還在、節點還活著、畫面顯示的還是我們的譯文」才算真的翻譯過。
@@ -46,13 +47,17 @@ if (window.top === window) {
 
   // 把一批一批送出去、翻譯、填回畫面。
   // 一批失敗不會拖垮其他批：記下來、繼續跑下一批，最後再回報。
+  // 每批前後都檢查 aborted：使用者按了「還原」就立刻收手。
   async function runBatches(items) {
     const batches = WT.buildBatches(items);
     let ok = 0;
     let failed = 0;
     let firstError = '';
+    let cancelled = false;
 
     for (let i = 0; i < batches.length; i++) {
+      if (aborted) { cancelled = true; break; }
+
       const batch = batches[i];
       try {
         const res = await askBackground(
@@ -60,6 +65,10 @@ if (window.top === window) {
             ? { id: String(j), text: it.text, ctx: it.ctx }
             : { id: String(j), text: it.text }))
         );
+
+        // 等回應的期間可能已經被取消：這批結果直接丟掉，不要填回畫面
+        if (aborted) { cancelled = true; break; }
+
         if (!res) throw new Error('背景程式沒有回應');
         if (!res.ok) throw new Error(res.error || '翻譯失敗');
 
@@ -76,10 +85,11 @@ if (window.top === window) {
         if (!firstError) firstError = e.message;
         console.warn('[WT] 這一批失敗：', e.message);
       }
+      if (aborted) { cancelled = true; break; }
       ui.progress(i + 1, batches.length);
     }
 
-    return { ok, failed, firstError };
+    return { ok, failed, firstError, cancelled };
   }
 
   async function translatePage() {
@@ -93,6 +103,7 @@ if (window.top === window) {
     }
 
     running = true;
+    aborted = false;   // 新的一輪開始：清掉上一次的取消狀態
     try {
       prune();
       const already = translatedNodes();
@@ -108,11 +119,17 @@ if (window.top === window) {
 
       ui.progress(0, 1);
       const first = await runBatches(items);
+      if (first.cancelled) {
+        return { ok: true, count: first.ok, cancelled: true, note: '已停止' };
+      }
 
       // 有些網站在載入後會整個重繪，把翻譯蓋掉。這裡只補「少量漏掉的」；
       // 若幾乎整頁都被重繪（代表補也補不完），就放棄——避免同一頁花兩倍錢。
       await sleep(1200);
-      let second = { ok: 0, failed: 0 };
+      if (aborted) {
+        return { ok: true, count: first.ok, cancelled: true, note: '已停止' };
+      }
+      let second = { ok: 0, failed: 0, cancelled: false };
       const left = WT.collect(document.body, {
         targetLang: settings.targetLang,
         already: translatedNodes()
@@ -122,6 +139,10 @@ if (window.top === window) {
         second = await runBatches(left);
       } else if (left.length) {
         console.warn(`[WT] 頁面在翻譯後重繪了 ${left.length} 段，放棄補譯（會花兩倍錢）`);
+      }
+
+      if (second.cancelled) {
+        return { ok: true, count: first.ok + second.ok, cancelled: true, note: '已停止' };
       }
 
       const ok = first.ok + second.ok;
@@ -140,6 +161,11 @@ if (window.top === window) {
   }
 
   function restorePage() {
+    // 按還原 = 停止：正在排隊或進行中的批次全部作廢，
+    // 否則「還原了、但後面幾批又翻譯回來」會變成永遠關不掉的 bug。
+    aborted = true;
+    pending = false;
+
     let count = 0;
     for (const [node, rec] of translated) {
       if (!node.isConnected) continue;
