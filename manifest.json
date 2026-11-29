@@ -1,0 +1,22 @@
+{
+  "manifest_version": 3,
+  "name": "AI 網頁翻譯",
+  "version": "0.1.0",
+  "description": "用 LLM 把網頁文字翻成你的語言，可還原。",
+  "permissions": ["storage"],
+  "host_permissions": ["<all_urls>"],
+  "background": {
+    "service_worker": "src/background/service-worker.js"
+  },
+  "action": {
+    "default_popup": "src/popup/popup.html",
+    "default_title": "AI 翻譯"
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["src/content/main.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}
