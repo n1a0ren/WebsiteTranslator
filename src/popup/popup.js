@@ -71,6 +71,7 @@ async function sendToPage(msg) {
 
 $('translate').addEventListener('click', async () => {
   setStatus('翻譯中…（翻譯在網頁裡進行，關掉這個面板也不會中斷）');
+  startStatusPolling();
   try {
     const res = await sendToPage({ type: 'WT_TRANSLATE_PAGE' });
     if (res.cancelled) setStatus('已停止翻譯');
@@ -93,6 +94,57 @@ $('restore').addEventListener('click', async () => {
   }
 });
 
+// 停止：已經翻好的留著，只是不再繼續往下翻
+$('stop').addEventListener('click', async () => {
+  setStatus('正在停止…');
+  try {
+    const res = await sendToPage({ type: 'WT_STOP_PAGE' });
+    setStatus(res.wasRunning ? `已停止（已翻好的 ${res.count} 段保留）` : '目前沒有在翻譯');
+  } catch (e) {
+    setStatus('失敗：' + e.message);
+  }
+});
+
+// popup 關掉就結束了，所以翻譯進度放在網頁裡；每次打開 popup 問一下跑到哪
+let statusTimer = 0;
+let wasRunning = false;
+let statusMisses = 0;
+
+async function refreshStatus() {
+  let res;
+  try {
+    res = await sendToPage({ type: 'WT_STATUS' });
+    statusMisses = 0;
+  } catch (e) {
+    // 這一頁沒有 content script（edge://、擴充功能頁、剛載入還沒注入）。
+    // 連續三次都問不到就停止輪詢，免得每分鐘丟一堆錯誤。
+    if (++statusMisses >= 3) stopStatusPolling();
+    return;
+  }
+
+  if (res.running) {
+    wasRunning = true;
+    setStatus(`翻譯中 ${res.done}/${res.total}…（可按「停止」，已翻好的會保留）`);
+    return;
+  }
+
+  if (wasRunning && $('status').textContent.startsWith('翻譯中')) setStatus('翻譯結束');
+  wasRunning = false;
+  stopStatusPolling();   // 沒在翻就不用每秒問了
+}
+
+function stopStatusPolling() {
+  if (!statusTimer) return;
+  clearInterval(statusTimer);
+  statusTimer = 0;
+}
+
+// 開始翻譯時才需要輪詢：popup 關掉後進度只存在網頁裡，重新打開時再問一次
+function startStatusPolling() {
+  if (!statusTimer) statusTimer = setInterval(refreshStatus, 1000);
+  refreshStatus();
+}
+
 // ---------- 自動翻譯開關 ----------
 
 async function loadAuto() {
@@ -112,6 +164,7 @@ $('autoTranslate').addEventListener('change', async () => {
 
   // 剛打開時，目前這一頁也順便翻一下，才不會看起來像沒反應
   setStatus('已開啟自動翻譯');
+  startStatusPolling();
   const WARN = '（注意：之後每開一頁都會呼叫 API，等 M4 快取做好才會省）';
   try {
     const res = await sendToPage({ type: 'WT_TRANSLATE_PAGE' });
@@ -126,3 +179,6 @@ $('autoTranslate').addEventListener('change', async () => {
 
 load();
 loadAuto();
+
+// 打開 popup 時問一次：如果這一頁還在翻譯，就顯示目前進度
+startStatusPolling();

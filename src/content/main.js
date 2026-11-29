@@ -45,51 +45,108 @@ if (window.top === window) {
     });
   }
 
+  // ── 併發與重試的參數 ──────────────────────────────
+  // 同時 3 個請求在飛：比一次一個快約 3 倍，又不至於被 API 限流。
+  // 失敗最多再試 2 次（共 3 次），間隔倍增：0.8s → 1.6s。
+  const CONCURRENCY = 3;
+  const MAX_RETRY = 2;
+
+  // 進度（popup 可以透過 WT_STATUS 查詢目前跑到哪）
+  let progress = { done: 0, total: 0 };
+
+  // 只有「等一下可能就好」的錯誤才值得重試：限流、伺服器臨時出錯、網路斷線。
+  // 金鑰錯誤（401）、模型不存在（404）、請求格式錯（400）重試一萬次也不會好。
+  // 注意別把「連不到背景程式」也算進來：那代表背景根本沒回應（例如擴充功能剛重新載入），
+  // 而且它會包住真正的錯誤訊息，算進來的話連 401 都會被重試。
+  function isRetryable(message) {
+    return /HTTP (429|5\d\d)/.test(message)
+      || /Failed to fetch|NetworkError|network|timeout|逾時/i.test(message);
+  }
+
+  function buildRequest(batch) {
+    return batch.map((it, j) => (it.ctx
+      ? { id: String(j), text: it.text, ctx: it.ctx }
+      : { id: String(j), text: it.text }));
+  }
+
+  async function requestBatch(batch) {
+    const res = await askBackground(buildRequest(batch));
+    if (!res) throw new Error('背景程式沒有回應');
+    if (!res.ok) throw new Error(res.error || '翻譯失敗');
+    return res.items;
+  }
+
+  async function requestBatchWithRetry(batch) {
+    for (let attempt = 0; ; attempt++) {
+      if (aborted) throw new Error('已停止');
+      try {
+        return await requestBatch(batch);
+      } catch (e) {
+        if (aborted) throw new Error('已停止');
+        if (attempt >= MAX_RETRY || !isRetryable(e.message)) throw e;
+        const delay = 800 * 2 ** attempt;
+        console.warn(`[WT] 失敗（${e.message}），${delay}ms 後重試`);
+        await sleep(delay);
+      }
+    }
+  }
+
+  // 請背景把這個分頁還在飛的請求砍掉。砍不掉（例如背景剛好重啟）也沒關係：
+  // 我們這邊一樣會把結果丟掉，只是那一批的 token 已經花了。
+  function askAbort() {
+    try {
+      chrome.runtime.sendMessage({ type: 'WT_ABORT' }, () => void chrome.runtime.lastError);
+    } catch (e) { /* 背景不在，忽略 */ }
+  }
+
   // 把一批一批送出去、翻譯、填回畫面。
-  // 一批失敗不會拖垮其他批：記下來、繼續跑下一批，最後再回報。
-  // 每批前後都檢查 aborted：使用者按了「還原」就立刻收手。
+  // 用「固定幾個工人搶工作」的寫法：同時最多 CONCURRENCY 批在飛，
+  // 誰先回來誰先填，所以畫面是邊翻邊顯示，不用等整頁翻完。
+  // 一批失敗不會拖垮其他批；按停止／還原就把剩下的全部作廢。
   async function runBatches(items) {
     const batches = WT.buildBatches(items);
+    progress = { done: 0, total: batches.length };
+    ui.progress(0, batches.length);
+
+    let next = 0;          // 下一個還沒人認領的批次編號
     let ok = 0;
     let failed = 0;
     let firstError = '';
-    let cancelled = false;
 
-    for (let i = 0; i < batches.length; i++) {
-      if (aborted) { cancelled = true; break; }
+    async function worker() {
+      while (!aborted) {
+        const i = next++;  // 取號是同步的，不會有兩個工人搶到同一批
+        if (i >= batches.length) return;
 
-      const batch = batches[i];
-      try {
-        const res = await askBackground(
-          batch.map((it, j) => (it.ctx
-            ? { id: String(j), text: it.text, ctx: it.ctx }
-            : { id: String(j), text: it.text }))
-        );
+        const batch = batches[i];
+        try {
+          const got = await requestBatchWithRetry(batch);
+          if (aborted) return;   // 等回應期間被取消：結果丟掉，不要填回畫面
 
-        // 等回應的期間可能已經被取消：這批結果直接丟掉，不要填回畫面
-        if (aborted) { cancelled = true; break; }
-
-        if (!res) throw new Error('背景程式沒有回應');
-        if (!res.ok) throw new Error(res.error || '翻譯失敗');
-
-        for (const got of res.items) {
-          const it = batch[Number(got.id)];
-          if (!it || !got.text) continue;
-          const value = it.lead + got.text + it.trail;
-          translated.set(it.node, { original: it.node.nodeValue, text: value });
-          it.node.nodeValue = value;
-          ok++;
+          for (const item of got) {
+            const it = batch[Number(item.id)];
+            if (!it || !item.text) continue;
+            const value = it.lead + item.text + it.trail;
+            translated.set(it.node, { original: it.node.nodeValue, text: value });
+            it.node.nodeValue = value;
+            ok++;
+          }
+        } catch (e) {
+          if (aborted) return;
+          failed += batch.length;
+          if (!firstError) firstError = e.message;
+          console.warn('[WT] 這一批失敗：', e.message);
         }
-      } catch (e) {
-        failed += batch.length;
-        if (!firstError) firstError = e.message;
-        console.warn('[WT] 這一批失敗：', e.message);
+
+        progress.done++;
+        if (!aborted) ui.progress(progress.done, progress.total);
       }
-      if (aborted) { cancelled = true; break; }
-      ui.progress(i + 1, batches.length);
     }
 
-    return { ok, failed, firstError, cancelled };
+    const workers = Math.min(CONCURRENCY, batches.length);
+    await Promise.all(Array.from({ length: workers }, () => worker()));
+
+    return { ok, failed, firstError, cancelled: aborted };
   }
 
   async function translatePage() {
@@ -117,7 +174,6 @@ if (window.top === window) {
         };
       }
 
-      ui.progress(0, 1);
       const first = await runBatches(items);
       if (first.cancelled) {
         return { ok: true, count: first.ok, cancelled: true, note: '已停止' };
@@ -135,10 +191,9 @@ if (window.top === window) {
         already: translatedNodes()
       });
       if (left.length && left.length * 4 <= items.length) {
-        ui.progress(0, 1);
         second = await runBatches(left);
       } else if (left.length) {
-        console.warn(`[WT] 頁面在翻譯後重繪了 ${left.length} 段，放棄補譯（會花兩倍錢）`);
+        console.warn(`[WT] 還有 ${left.length} 段沒翻到（可能被頁面重繪），放棄補譯：會花兩倍錢`);
       }
 
       if (second.cancelled) {
@@ -165,6 +220,7 @@ if (window.top === window) {
     // 否則「還原了、但後面幾批又翻譯回來」會變成永遠關不掉的 bug。
     aborted = true;
     pending = false;
+    askAbort();
 
     let count = 0;
     for (const [node, rec] of translated) {
@@ -175,6 +231,18 @@ if (window.top === window) {
     translated.clear();
     ui.hide();
     return { ok: true, count };
+  }
+
+  // 停止：跟還原的差別是「已經翻好的部分留著」。
+  // 兩者都會讓還在跑的批次立刻收手。
+  function stopPage() {
+    const wasRunning = running;
+    aborted = true;
+    pending = false;
+    askAbort();
+
+    if (wasRunning) ui.done('已停止（已翻好的保留）');
+    return { ok: true, wasRunning, count: translated.size };
   }
 
   // 自動模式：等頁面真的畫出東西再翻（有些網站是載入後才用 JS 生內容）
@@ -207,6 +275,15 @@ if (window.top === window) {
 
     if (msg.type === 'WT_RESTORE_PAGE') {
       sendResponse(restorePage());
+    }
+
+    if (msg.type === 'WT_STOP_PAGE') {
+      sendResponse(stopPage());
+    }
+
+    // popup 每次打開都可以問一下「現在在翻嗎、跑到幾分之幾」
+    if (msg.type === 'WT_STATUS') {
+      sendResponse({ ok: true, running, done: progress.done, total: progress.total });
     }
   });
 

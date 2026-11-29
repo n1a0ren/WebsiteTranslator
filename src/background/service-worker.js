@@ -21,7 +21,7 @@ async function getSettings() {
   return { ...sync, apiKey };
 }
 
-async function callChat(messages) {
+async function callChat(messages, signal) {
   const s = await getSettings();
   if (!s.apiKey) throw new Error('尚未設定 API Key，請先在 popup 儲存');
 
@@ -37,7 +37,8 @@ async function callChat(messages) {
       model: s.model,
       temperature: 0,
       messages
-    })
+    }),
+    signal
   });
 
   if (!res.ok) {
@@ -83,15 +84,44 @@ function parseItems(raw) {
   return map;
 }
 
-async function translateItems(items, targetLang) {
+async function translateItems(items, targetLang, signal) {
   const raw = await callChat([
     { role: 'system', content: TRANSLATE_SYSTEM },
     {
       role: 'user',
       content: `目標語言：${targetLang}\n\n待翻譯內容：\n${JSON.stringify(items)}`
     }
-  ]);
+  ], signal);
   return parseItems(raw);
+}
+
+// 每個分頁「還在飛」的請求。使用者按停止時只砍自己那一頁的，
+// 不要波及同時在翻譯的另一個分頁。
+const inflight = new Map();   // tabId -> Set<AbortController>
+
+function trackController(tabId) {
+  const controller = new AbortController();
+  if (tabId == null) return { controller, cleanup() {} };
+
+  let set = inflight.get(tabId);
+  if (!set) { set = new Set(); inflight.set(tabId, set); }
+  set.add(controller);
+
+  return {
+    controller,
+    cleanup() {
+      set.delete(controller);
+      if (!set.size) inflight.delete(tabId);
+    }
+  };
+}
+
+function abortTab(tabId) {
+  const set = tabId == null ? null : inflight.get(tabId);
+  if (!set) return 0;
+  let n = 0;
+  for (const c of set) { c.abort(); n++; }
+  return n;
 }
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
@@ -112,6 +142,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   if (msg.type === 'WT_TRANSLATE') {
     (async () => {
+      const tabId = sender.tab ? sender.tab.id : null;
+      const { controller, cleanup } = trackController(tabId);
       try {
         const items = Array.isArray(msg.items) ? msg.items : [];
         if (!items.length) {
@@ -119,7 +151,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           return;
         }
         const s = await getSettings();
-        const map = await translateItems(items, s.targetLang);
+        const map = await translateItems(items, s.targetLang, controller.signal);
 
         // 逐項比對回傳結果：模型漏掉的項目就沿用原文，不要讓它變成空白
         sendResponse({
@@ -130,9 +162,17 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           }))
         });
       } catch (e) {
-        sendResponse({ ok: false, error: e.message });
+        const aborted = e.name === 'AbortError';
+        sendResponse({ ok: false, error: aborted ? '已取消' : e.message });
+      } finally {
+        cleanup();
       }
     })();
     return true;
+  }
+
+  // 使用者按停止／還原：把這個分頁還在飛的請求真的砍掉，別再燒 token
+  if (msg.type === 'WT_ABORT') {
+    sendResponse({ ok: true, aborted: abortTab(sender.tab ? sender.tab.id : null) });
   }
 });

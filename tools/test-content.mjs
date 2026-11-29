@@ -19,18 +19,30 @@ function check(name, ok, extra = '') {
 const noop = () => {};
 
 function boot({ autoTranslate = false, targetLang = '繁體中文', body } = {}) {
-  const env = { calls: [], onMessage: null, onChanged: null, failCalls: new Set(), slowCalls: new Set() };
+  const env = {
+    calls: [], onMessage: null, onChanged: null,
+    failCalls: new Set(), slowCalls: new Set(),
+    failMessage: '模擬失敗', aborts: 0
+  };
   const doc = makeDocument(body);
 
   const chrome = {
     runtime: {
       lastError: undefined,
       sendMessage(msg, cb) {
+        // 停止／還原時 content 會叫背景砍請求；這不是翻譯請求，不記在 calls 裡
+        if (msg.type === 'WT_ABORT') {
+          env.aborts++;
+          setTimeout(() => cb({ ok: true, aborted: 0 }), 0);
+          return;
+        }
+
         env.calls.push(msg);
-        const delay = env.slowCalls.has(env.calls.length) ? 60 : 0;
+        const n = env.calls.length;
+        const delay = env.slowCalls.has(n) ? 60 : 0;
         setTimeout(() => {
-          if (env.failCalls.has(env.calls.length)) {
-            chrome.runtime.lastError = { message: '模擬失敗' };
+          if (env.failCalls.has(n)) {
+            chrome.runtime.lastError = { message: env.failMessage };
             cb(undefined);
             chrome.runtime.lastError = undefined;
             return;
@@ -162,7 +174,8 @@ const page = (...children) => E('body', children);
   const { env } = boot({ body });
   env.slowCalls = new Set([2]);          // 第二批要等 60ms 才回來，製造「翻譯中」的窗口
   const p = ask(env, { type: 'WT_TRANSLATE_PAGE' });
-  await until(() => env.calls.length >= 2, 500);
+  // 併發之後兩批會「同時」出發，要等第一批真的填回畫面再按還原，否則還原到的是空的
+  await until(() => env.calls.length >= 2 && body.textContent.includes('【譯】Line number 0'), 500);
 
   const restored = await ask(env, { type: 'WT_RESTORE_PAGE' });
   const res = await p;
@@ -207,6 +220,74 @@ const page = (...children) => E('body', children);
 
   const ok = await until(() => body.textContent.startsWith('【譯】Other page'), 800);
   check('SPA 換網址後自動翻譯', ok, body.textContent);
+}
+
+// 10. 併發：45 段 = 3 批，三批要同時在飛，不是排隊等
+{
+  const body = page(E('div', Array.from({ length: 45 }, (_, i) => E('p', [T('Line number ' + i)]))));
+  const { env } = boot({ body });
+  env.slowCalls = new Set([1, 2, 3]);    // 三批都慢 60ms
+  const p = ask(env, { type: 'WT_TRANSLATE_PAGE' });
+
+  await wait(5);
+  check('同時最多 3 批在飛', env.calls.length === 3, 'calls=' + env.calls.length);
+
+  const res = await p;
+  check('併發跑完 45 段', res.ok === true && res.count === 45, JSON.stringify(res));
+}
+
+// 11. 限流（429）會自己重試
+{
+  const body = page(E('p', [T('Hello world, this is one line.')]));
+  const { env } = boot({ body });
+  env.failCalls = new Set([1]);
+  env.failMessage = 'HTTP 429：rate limited';
+
+  const res = await ask(env, { type: 'WT_TRANSLATE_PAGE' });
+  check('429 重試後成功', res.ok === true && res.count === 1 && env.calls.length === 2,
+    JSON.stringify(res) + ' calls=' + env.calls.length);
+}
+
+// 12. 金鑰錯（401）不要重試，重試一萬次也不會好
+{
+  const body = page(E('p', [T('Hello world, this is one line.')]));
+  const { env } = boot({ body });
+  env.failCalls = new Set([1]);
+  env.failMessage = 'HTTP 401：bad key';
+
+  const res = await ask(env, { type: 'WT_TRANSLATE_PAGE' });
+  check('401 不重試、直接回報', res.ok === false && env.calls.length === 1,
+    JSON.stringify(res) + ' calls=' + env.calls.length);
+}
+
+// 13. 按「停止」：已翻好的留著，剩下的不再送
+{
+  const body = page(E('div', Array.from({ length: 25 }, (_, i) => E('p', [T('Line number ' + i)]))));
+  const { env } = boot({ body });
+  env.slowCalls = new Set([2]);          // 第二批卡住 60ms
+  const p = ask(env, { type: 'WT_TRANSLATE_PAGE' });
+  // 等第一批真的翻好再按停止，才驗得到「保留已翻好的」這件事
+  await until(() => body.textContent.includes('【譯】Line number 0'), 500);
+
+  const stopped = await ask(env, { type: 'WT_STOP_PAGE' });
+  const res = await p;
+  await wait(120);
+
+  check('停止後保留已翻好的', stopped.wasRunning === true && res.cancelled === true
+    && body.textContent.includes('【譯】Line number 0'), JSON.stringify({ stopped, res }));
+  check('停止後不再送新批次', env.calls.length === 2, 'calls=' + env.calls.length);
+  check('停止時通知背景砍請求', env.aborts > 0, 'aborts=' + env.aborts);
+
+  const restored = await ask(env, { type: 'WT_RESTORE_PAGE' });
+  check('停止後按還原仍可回復', restored.count === 20, JSON.stringify(restored));
+}
+
+// 14. 沒在翻譯時按停止：不要報錯
+{
+  const body = page(E('p', [T('Nothing running here.')]));
+  const { env } = boot({ body });
+  const stopped = await ask(env, { type: 'WT_STOP_PAGE' });
+  check('閒置時按停止安全', stopped.ok === true && stopped.wasRunning === false, JSON.stringify(stopped));
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);
