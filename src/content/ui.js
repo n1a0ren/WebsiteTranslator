@@ -27,7 +27,7 @@ window.WT = window.WT || {};
       btnStop: '停止',
       btnRestore: '還原',
       hideBall: '隱藏小球',
-      collapse: '收合',
+      close: '關閉',
       pickLang: '目標語言',
       done: '已翻譯 {n} 段',
       doneCached: '，{c} 段來自快取',
@@ -52,7 +52,7 @@ window.WT = window.WT || {};
       btnStop: '停止',
       btnRestore: '还原',
       hideBall: '隐藏小球',
-      collapse: '收起',
+      close: '关闭',
       pickLang: '目标语言',
       done: '已翻译 {n} 段',
       doneCached: '，{c} 段来自缓存',
@@ -77,7 +77,7 @@ window.WT = window.WT || {};
       btnStop: 'Stop',
       btnRestore: 'Restore',
       hideBall: 'Hide ball',
-      collapse: 'Collapse',
+      close: 'Close',
       pickLang: 'Target language',
       done: 'Translated {n} segments',
       doneCached: ', {c} from cache',
@@ -102,7 +102,7 @@ window.WT = window.WT || {};
       btnStop: '停止',
       btnRestore: '元に戻す',
       hideBall: 'ボールを隠す',
-      collapse: '折りたたむ',
+      close: '閉じる',
       pickLang: '翻訳先の言語',
       done: '{n} 件を翻訳しました',
       doneCached: '、{c} 件はキャッシュ',
@@ -127,7 +127,7 @@ window.WT = window.WT || {};
       btnStop: '중지',
       btnRestore: '복원',
       hideBall: '공 숨기기',
-      collapse: '접기',
+      close: '닫기',
       pickLang: '대상 언어',
       done: '{n}개 문단 번역 완료',
       doneCached: ', {c}개는 캐시에서',
@@ -195,6 +195,9 @@ window.WT = window.WT || {};
                  border-radius: 7px; cursor: pointer; font: inherit; color: #222; }
     button.act.primary { background: #2b7de9; border-color: #2b7de9; color: #fff; font-weight: 600; }
     button.act:disabled { opacity: .45; cursor: default; }
+    .foot { margin-top: 8px; }
+    .foot-btn { width: 100%; color: #8a5a00; border-color: #e8d9b8; background: #fffaf0; }
+    .foot-btn:hover { background: #fff2d9; }
   `;
 
   const HTML = `
@@ -203,8 +206,7 @@ window.WT = window.WT || {};
       <div class="head" data-drag="panel">
         <span class="dot"></span>
         <span class="title"></span>
-        <button class="icon" data-act="collapse" title="收合">▾</button>
-        <button class="icon" data-act="hideBall" title="隱藏小球">✕</button>
+        <button class="icon" data-act="collapse" title="關閉">✕</button>
       </div>
       <div class="body">
         <div class="msg"></div>
@@ -216,6 +218,9 @@ window.WT = window.WT || {};
           <button class="act primary" data-act="translate">翻譯</button>
           <button class="act" data-act="stop" disabled>停止</button>
           <button class="act" data-act="restore">還原</button>
+        </div>
+        <div class="foot">
+          <button class="act foot-btn" data-act="hideBall">隱藏小球</button>
         </div>
       </div>
     </div>
@@ -233,6 +238,7 @@ window.WT = window.WT || {};
   let collapseTimer = 0;
   let userCollapsed = false;             // 使用者自己收起來的，就不要每一批都幫他打開
   let dragging = null;
+  let dragEndAt = 0;                     // 最近一次「真的拖動」結束的時間，用來吃掉緊接而來的 click
 
   // ── 位置 ──────────────────────────────────────────
 
@@ -297,7 +303,9 @@ window.WT = window.WT || {};
     el.stop.textContent = WT.t('btnStop');
     el.restore.textContent = WT.t('btnRestore');
     el.lang.title = WT.t('pickLang');
-    el.collapse.title = WT.t('collapse');
+    el.collapse.title = WT.t('close');
+    // 底部那條「隱藏小球」是唯一的隱藏入口（放這裡才不會像以前一樣手一滑就點到）
+    el.hide.textContent = WT.t('hideBall');
     el.hide.title = WT.t('hideBall');
     el.chip.title = WT.t('brand');
     el.chip.textContent = WT.t('chipIdle');
@@ -340,6 +348,10 @@ window.WT = window.WT || {};
     el.lang.value = langOption();
 
     shadow.addEventListener('click', (e) => {
+      // 剛拖完就放手，瀏覽器還是會補送一個 click；不擋掉的話「拖到別的位置」
+      // 會被當成「點一下」而展開面板。
+      if (Date.now() - dragEndAt < 400) return;
+
       const btn = e.target.closest('[data-act]');
       if (!btn) return;
       const act = btn.dataset.act;
@@ -484,6 +496,9 @@ window.WT = window.WT || {};
       if (d.who === 'chip') { userCollapsed = false; setOpen(true); }
       return;
     }
+
+    // 真的拖動過：記下時間，讓緊接著的 click 事件被忽略（否則一放手就展開）
+    dragEndAt = Date.now();
 
     // 記住位置：下次開任何網頁都停在你放的地方
     pos = { left: d.left, top: d.top };
