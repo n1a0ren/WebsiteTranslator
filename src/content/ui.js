@@ -675,6 +675,14 @@ window.WT = window.WT || {};
       setMsg(text);
     },
 
+    // 需要使用者真的看到的提示（例如「有 3 段新內容」）：跟 note 不同，它會把面板打開。
+    // 使用者剛按完翻譯時面板是收起來的，只寫進訊息等於沒人看到。
+    hint(text) {
+      if (!ensure()) return;
+      setMsg(text);
+      setOpen(true);
+    },
+
     // 收成小圓球，但不會消失——不然就沒辦法再打開了
     hide() {
       if (!ensure()) return;

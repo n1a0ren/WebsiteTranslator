@@ -222,7 +222,9 @@ if (window.top === window) {
 
     if (!settings.autoTranslate) {
       // 手動模式：只提醒，不花錢。使用者按「翻譯」時就只會翻這些新的段落
-      ui.note(t('newContent', { n: items.length }));
+      // 用 hint（會把面板打開）而不是 note：剛翻完時面板是收起來的，只寫訊息沒人看得到
+      const tell = typeof ui.hint === 'function' ? ui.hint : ui.note;
+      tell.call(ui, t('newContent', { n: items.length }));
       return;
     }
 

@@ -91,7 +91,7 @@ function boot({ autoTranslate = false, targetLang = '繁體中文', body, overri
       t: (key) => key,
       ui: {
         progress: noop, done: (t) => env.dones.push(t), error: noop, hide: noop,
-        note: (t) => env.notes.push(t),
+        note: (t) => env.notes.push(t), hint: (t) => env.notes.push(t),
         setLanguage: (l) => { env.uiLang = l; },
         setAuto: (on) => { env.auto = on; },
         init: (h) => { env.handlers = h; }
