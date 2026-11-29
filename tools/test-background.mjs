@@ -37,7 +37,7 @@ function makeStorage(initial = {}) {
 const MARKER = '待翻譯內容：\n';
 
 function boot({ model = 'deepseek-chat', targetLang = '繁體中文', failTexts = new Set(), hangTexts = new Set() } = {}) {
-  const env = { fetches: 0, onMessage: null, failTexts, hangTexts };
+  const env = { fetches: 0, onMessage: null, failTexts, hangTexts, rewrite: {} };
   env.local = makeStorage({ apiKey: 'sk-test' });
   env.sync = makeStorage({ baseURL: 'https://api.test/v1', model, targetLang });
 
@@ -73,7 +73,7 @@ function boot({ model = 'deepseek-chat', targetLang = '繁體中文', failTexts 
 
       const out = items
         .filter((it) => !env.failTexts.has(it.text))
-        .map((it) => ({ id: it.id, text: '【譯】' + it.text }));
+        .map((it) => ({ id: it.id, text: env.rewrite[it.text] || '【譯】' + it.text }));
       return {
         ok: true,
         json: async () => ({ choices: [{ message: { content: JSON.stringify({ items: out }) } }] })
@@ -209,6 +209,19 @@ const translate = (env, texts) =>
   check('停止後回報已取消', res.ok === false && res.error === '已取消', JSON.stringify(res));
   check('取消的內容不寫快取', ![...env.local._map.keys()].some((k) => k.startsWith('wt:')),
     String([...env.local._map.keys()]));
+}
+
+// 11. 數字：模型吐全形數字時，第二道保險要轉成半形，而且快取裡存的也是半形
+{
+  const env = boot();
+  env.rewrite['Count １２ items'] = '共 １２ 項（約 ３ 成）';
+  const res = await translate(env, ['Count １２ items']);
+  check('全形數字會轉成半形', res.items[0].text === '共 12 項（約 3 成）', res.items[0].text);
+
+  const again = await translate(env, ['Count １２ items']);
+  check('快取裡存的也是半形',
+    again.items[0].text === '共 12 項（約 3 成）' && env.fetches === 1,
+    again.items[0].text + ' fetches=' + env.fetches);
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

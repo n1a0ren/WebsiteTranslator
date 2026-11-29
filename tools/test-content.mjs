@@ -23,7 +23,7 @@ function boot({ autoTranslate = false, targetLang = '繁體中文', body, overri
     calls: [], onMessage: null, onChanged: null,
     failCalls: new Set(), slowCalls: new Set(),
     failMessage: '模擬失敗', aborts: 0,
-    notes: [], dones: [], syncWrites: [], handlers: null, uiLang: null
+    notes: [], dones: [], syncWrites: [], handlers: null, uiLang: null, auto: null
   };
   const doc = makeDocument(body);
 
@@ -84,6 +84,7 @@ function boot({ autoTranslate = false, targetLang = '繁體中文', body, overri
         progress: noop, done: (t) => env.dones.push(t), error: noop, hide: noop,
         note: (t) => env.notes.push(t),
         setLanguage: (l) => { env.uiLang = l; },
+        setAuto: (on) => { env.auto = on; },
         init: (h) => { env.handlers = h; }
       }
     }
@@ -371,6 +372,25 @@ const page = (...children) => E('body', children);
     env.dones.some((m) => m.includes('done') && m.includes('doneCached')),
     JSON.stringify(env.dones));
   check('英文目標也要回報快取', res.cached === 1 && res.count === 1, JSON.stringify(res));
+}
+
+// 20. 面板的自動翻譯開關：寫回 sync（跟 popup 同一個 key）、小球變色、打開時順便翻當前頁
+{
+  const body = page(E('p', [T('Hello world here.')]));
+  const { env } = boot({ body });
+
+  env.handlers.onAutoTranslate(true);
+  check('開啟自動翻譯會寫回設定',
+    env.syncWrites.some((w) => w.autoTranslate === true), JSON.stringify(env.syncWrites));
+  check('開啟時小球會變綠（setAuto(true)）', env.auto === true, String(env.auto));
+
+  await new Promise((r) => setTimeout(r, 300));
+  check('開啟自動翻譯會順便翻當前頁', env.calls.length === 1, 'calls=' + env.calls.length);
+
+  env.handlers.onAutoTranslate(false);
+  check('關閉時小球變回紅（setAuto(false)）', env.auto === false, String(env.auto));
+  check('關閉也要寫回設定',
+    env.syncWrites.some((w) => w.autoTranslate === false), JSON.stringify(env.syncWrites));
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

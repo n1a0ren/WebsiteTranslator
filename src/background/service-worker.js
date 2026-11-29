@@ -12,7 +12,8 @@ const TRANSLATE_SYSTEM = [
   '每一項都必須原樣帶回同一個 id，不可漏項、不可新增項目。',
   '只輸出 JSON，不要任何說明、不要 markdown 程式碼區塊，格式為：',
   '{"items":[{"id":"原本的 id","text":"翻譯後的文字"}]}',
-  '專有名詞、品牌名、程式碼保留原文；不要增加或刪減內容。'
+  '專有名詞、品牌名、程式碼保留原文；不要增加或刪減內容。',
+  '所有數字一律用半形阿拉伯數字表示（0-9）：例如「一千」寫成 1000、「１２」寫成 12、「百分之五十」寫成 50%；不要用中文數字或全形數字。'
 ].join('\n');
 
 async function getSettings() {
@@ -84,6 +85,13 @@ function parseItems(raw) {
   return map;
 }
 
+// 模型偶爾還是會吐全形數字（１２３），這裡統一成半形。
+// 只轉全形數字、不動其他字元：中文數字（一、兩）交給提示詞去處理，
+// 因為「一」在中文裡到處都是，硬轉會把「一起」變成「1起」。
+function normalizeDigits(s) {
+  return String(s).replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xFEE0));
+}
+
 async function translateItems(items, targetLang, signal) {
   const raw = await callChat([
     { role: 'system', content: TRANSLATE_SYSTEM },
@@ -92,7 +100,10 @@ async function translateItems(items, targetLang, signal) {
       content: `目標語言：${targetLang}\n\n待翻譯內容：\n${JSON.stringify(items)}`
     }
   ], signal);
-  return parseItems(raw);
+  const map = parseItems(raw);
+  const out = new Map();
+  for (const [id, text] of map) out.set(id, normalizeDigits(text));
+  return out;
 }
 
 // 每個分頁「還在飛」的請求。使用者按停止時只砍自己那一頁的，
@@ -128,7 +139,8 @@ function abortTab(tabId) {
 // 同一段文字 + 同一個模型 + 同一個目標語言 → 同一份譯文，不必再花錢。
 // 改了提示詞或換模型都可能得到不同結果，所以把「版本號 + 模型 + 語言」也串進 key。
 // 只存譯文（字串），key 是 sha256：storage.local 的 key 有長度限制，原文不能直接當 key。
-const CACHE_VERSION = 1;
+// v2：提示詞加了「數字用阿拉伯數字」，舊譯文不再適用，整批作廢
+const CACHE_VERSION = 2;
 const CACHE_PREFIX = 'wt:';
 
 async function sha256Hex(text) {

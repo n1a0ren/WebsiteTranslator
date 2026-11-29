@@ -348,12 +348,17 @@ if (window.top === window) {
       concurrency: clampInt(s.concurrency, 1, 5, DEFAULT_CONCURRENCY)
     };
     ui.setLanguage(settings.targetLang);
+    // 小球顏色由自動翻譯狀態決定（綠＝開、紅＝關）
+    if (typeof ui.setAuto === 'function') ui.setAuto(settings.autoTranslate);
   }
 
   // popup 或面板改了設定時，這裡不用重新載入頁面也能知道
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== 'sync') return;
-    if (changes.autoTranslate) settings.autoTranslate = !!changes.autoTranslate.newValue;
+    if (changes.autoTranslate) {
+      settings.autoTranslate = !!changes.autoTranslate.newValue;
+      if (typeof ui.setAuto === 'function') ui.setAuto(settings.autoTranslate);
+    }
     if (changes.targetLang) {
       settings.targetLang = changes.targetLang.newValue || '繁體中文';
       ui.setLanguage(settings.targetLang);
@@ -378,6 +383,18 @@ if (window.top === window) {
     if (settings.autoTranslate) autoTranslate();
   }, 1000);
 
+  // 面板上的自動翻譯開關：跟 popup 用同一個 storage key，兩邊永遠同步
+  function setAutoTranslate(on) {
+    settings.autoTranslate = !!on;
+    ui.setAuto(settings.autoTranslate);
+    chrome.storage.sync.set({ autoTranslate: settings.autoTranslate });
+    if (settings.autoTranslate) {
+      autoTranslate();          // 打開就順便翻當前頁，跟 popup 的行為一致
+    } else {
+      ui.note(t('autoOff'));
+    }
+  }
+
   // 面板上的按鈕接回這裡的函式：面板只負責顯示與收指令，翻譯流程還是在這支檔案裡
   ui.init({
     translate: () => {
@@ -394,7 +411,8 @@ if (window.top === window) {
       const r = restorePage();
       if (!r.count) ui.note(t('nothingToRestore'));
     },
-    onLanguage: (lang) => changeLanguage(lang)
+    onLanguage: (lang) => changeLanguage(lang),
+    onAutoTranslate: (on) => setAutoTranslate(on)
   });
 
   // 頁面載入時讀一次設定：開著就自己翻，不用開 popup

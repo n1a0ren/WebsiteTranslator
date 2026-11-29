@@ -29,6 +29,9 @@ window.WT = window.WT || {};
       hideBall: '隱藏小球',
       close: '關閉',
       pickLang: '目標語言',
+      auto: '自動翻譯',
+      autoOn: '已開啟自動翻譯',
+      autoOff: '已關閉自動翻譯',
       done: '已翻譯 {n} 段',
       doneCached: '，{c} 段來自快取',
       doneFailed: '，{f} 段失敗',
@@ -54,6 +57,9 @@ window.WT = window.WT || {};
       hideBall: '隐藏小球',
       close: '关闭',
       pickLang: '目标语言',
+      auto: '自动翻译',
+      autoOn: '已开启自动翻译',
+      autoOff: '已关闭自动翻译',
       done: '已翻译 {n} 段',
       doneCached: '，{c} 段来自缓存',
       doneFailed: '，{f} 段失败',
@@ -79,6 +85,9 @@ window.WT = window.WT || {};
       hideBall: 'Hide ball',
       close: 'Close',
       pickLang: 'Target language',
+      auto: 'Auto-translate',
+      autoOn: 'Auto-translate turned on',
+      autoOff: 'Auto-translate turned off',
       done: 'Translated {n} segments',
       doneCached: ', {c} from cache',
       doneFailed: ', {f} failed',
@@ -104,6 +113,9 @@ window.WT = window.WT || {};
       hideBall: 'ボールを隠す',
       close: '閉じる',
       pickLang: '翻訳先の言語',
+      auto: '自動翻訳',
+      autoOn: '自動翻訳をオンにしました',
+      autoOff: '自動翻訳をオフにしました',
       done: '{n} 件を翻訳しました',
       doneCached: '、{c} 件はキャッシュ',
       doneFailed: '、{f} 件失敗',
@@ -129,6 +141,9 @@ window.WT = window.WT || {};
       hideBall: '공 숨기기',
       close: '닫기',
       pickLang: '대상 언어',
+      auto: '자동 번역',
+      autoOn: '자동 번역을 켰습니다',
+      autoOff: '자동 번역을 껐습니다',
       done: '{n}개 문단 번역 완료',
       doneCached: ', {c}개는 캐시에서',
       doneFailed: ', {f}개 실패',
@@ -161,9 +176,11 @@ window.WT = window.WT || {};
     * { box-sizing: border-box; }
     .chip { position: absolute; left: 0; top: 0; display: flex; align-items: center;
             justify-content: center; width: 46px; height: 46px; padding: 0 2px;
-            border: 0; border-radius: 23px; background: #2b7de9; color: #fff;
+            border: 0; border-radius: 23px; background: #d9473f; color: #fff;
             font: 600 13px/1 system-ui, sans-serif; box-shadow: 0 4px 16px rgba(0,0,0,.22);
             cursor: grab; user-select: none; touch-action: none; }
+    /* 自動翻譯開＝綠、關（預設）＝紅，一眼看得出現在是哪種模式 */
+    :host(.auto) .chip { background: #1a9d5a; }
     .chip:active { cursor: grabbing; }
     :host(.open) .chip { display: none; }
     .panel { position: absolute; left: 0; top: 0; display: none; width: 244px;
@@ -190,6 +207,16 @@ window.WT = window.WT || {};
     .bar i { display: block; height: 100%; width: 0; background: #2b7de9; transition: width .2s ease; }
     select { width: 100%; padding: 5px 6px; border: 1px solid #d6dae0; border-radius: 7px;
              background: #fff; color: #222; font: inherit; }
+    /* 自動翻譯開關：紅＝關、綠＝開，跟右下角小球同色 */
+    .auto { display: flex; align-items: center; justify-content: space-between; gap: 8px;
+            margin: 0 0 8px; color: #333; cursor: pointer; user-select: none; }
+    .auto-in { -webkit-appearance: none; appearance: none; flex: none; width: 34px; height: 20px;
+               margin: 0; border-radius: 10px; background: #d9473f; position: relative;
+               cursor: pointer; transition: background .15s; }
+    .auto-in::after { content: ''; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px;
+                      border-radius: 50%; background: #fff; transition: left .15s; }
+    .auto-in:checked { background: #1a9d5a; }
+    .auto-in:checked::after { left: 16px; }
     .row { display: flex; gap: 6px; margin-top: 9px; }
     button.act { flex: 1; padding: 6px 4px; border: 1px solid #d6dae0; background: #fff;
                  border-radius: 7px; cursor: pointer; font: inherit; color: #222; }
@@ -211,6 +238,10 @@ window.WT = window.WT || {};
       <div class="body">
         <div class="msg"></div>
         <div class="bar"><i></i></div>
+        <label class="auto">
+          <span class="auto-txt"></span>
+          <input type="checkbox" class="auto-in" />
+        </label>
         <select data-act="lang" title="目標語言">
           ${LANGS.map((l) => `<option>${l}</option>`).join('')}
         </select>
@@ -237,6 +268,7 @@ window.WT = window.WT || {};
   let pos = { left: null, top: null };   // null = 預設停在右下角
   let collapseTimer = 0;
   let userCollapsed = false;             // 使用者自己收起來的，就不要每一批都幫他打開
+  let autoOn = false;                    // 自動翻譯狀態：決定小球是綠色還是紅色
   let dragging = null;
   let dragEndAt = 0;                     // 最近一次「真的拖動」結束的時間，用來吃掉緊接而來的 click
 
@@ -303,6 +335,7 @@ window.WT = window.WT || {};
     el.stop.textContent = WT.t('btnStop');
     el.restore.textContent = WT.t('btnRestore');
     el.lang.title = WT.t('pickLang');
+    el.autoTxt.textContent = WT.t('auto');
     el.collapse.title = WT.t('close');
     // 底部那條「隱藏小球」是唯一的隱藏入口（放這裡才不會像以前一樣手一滑就點到）
     el.hide.textContent = WT.t('hideBall');
@@ -342,10 +375,14 @@ window.WT = window.WT || {};
       restore: shadow.querySelector('[data-act="restore"]'),
       collapse: shadow.querySelector('[data-act="collapse"]'),
       hide: shadow.querySelector('[data-act="hideBall"]'),
-      lang: shadow.querySelector('[data-act="lang"]')
+      lang: shadow.querySelector('[data-act="lang"]'),
+      auto: shadow.querySelector('.auto-in'),
+      autoTxt: shadow.querySelector('.auto-txt')
     };
 
     el.lang.value = langOption();
+    el.auto.checked = autoOn;
+    host.classList.toggle('auto', autoOn);
 
     shadow.addEventListener('click', (e) => {
       // 剛拖完就放手，瀏覽器還是會補送一個 click；不擋掉的話「拖到別的位置」
@@ -359,10 +396,23 @@ window.WT = window.WT || {};
       if (act === 'expand') { userCollapsed = false; setOpen(true); return; }
       if (act === 'collapse') { userCollapsed = true; setOpen(false); return; }
       if (act === 'hideBall') { hideBall(); return; }
+      // 按下「翻譯」就立刻收成小球：進度會用百分比顯示在小球上，想細看再點開
+      if (act === 'translate') {
+        userCollapsed = true;
+        if (typeof handlers.translate === 'function') handlers.translate();
+        setOpen(false);
+        return;
+      }
       if (typeof handlers[act] === 'function') handlers[act]();
     });
 
     shadow.addEventListener('change', (e) => {
+      if (e.target === el.auto) {
+        autoOn = !!el.auto.checked;
+        host.classList.toggle('auto', autoOn);
+        if (typeof handlers.onAutoTranslate === 'function') handlers.onAutoTranslate(autoOn);
+        return;
+      }
       if (e.target !== el.lang) return;
       const lang = el.lang.value;
       if (typeof handlers.onLanguage === 'function') handlers.onLanguage(lang);
@@ -539,14 +589,22 @@ window.WT = window.WT || {};
       renderTexts();
     },
 
+    // 小球顏色＝自動翻譯狀態：綠＝開、紅＝關（預設）
+    setAuto(on) {
+      autoOn = !!on;
+      if (!host) return;
+      el.auto.checked = autoOn;
+      host.classList.toggle('auto', autoOn);
+    },
+
     // 開始／進行中的進度。total 用「批數」算，使用者看到的是「第幾批」。
     progress(done, total) {
       if (!ensure()) return;
-      if (done === 0) {          // 新的一輪：無條件打開面板
-        userCollapsed = false;
-        setOpen(true);
+      if (done === 0) {
         setBar(0);
         setMsg(WT.t('preparing'));
+        // 使用者剛自己按下「翻譯」把面板收起，就不要再幫他彈開
+        if (!userCollapsed) setOpen(true);
       } else if (!userCollapsed) {
         setOpen(true);
       }
